@@ -49,6 +49,47 @@ pub struct Loaded {
     pub pics: Vec<String>,
     /// Whether some of its pictures are left out.
     pub lost: bool,
+    /// Of a mesh whose points were joined, which one of the file each of its points is.
+    pub from: Vec<u32>,
+    /// A point cache, all of it: see `moved`.
+    pub cache: Vec<u8>,
+}
+
+/// Three floats at `i`.
+#[inline(never)]
+fn three(b: &[u8], i: usize) -> V3 {
+    let [x, y, z] = [0, 4, 8].map(|k| number(b, i.wrapping_add(k), 6, false));
+    v3(x, y, z)
+}
+
+/// Whether `b` is a whole point cache (.pc2): 12 letters, its version, how many points it has, the frame it starts at, how
+/// many frames there are from one sample to the next, how many samples, and then the points of each, three floats a point.
+#[inline(never)]
+pub fn is_cache(b: &[u8]) -> bool {
+    let (n, all) = (word(b, 16), word(b, 28));
+    b.starts_with(b"POINTCACHE2\0") && n > 0 && all > 0 && n.saturating_mul(all).saturating_mul(12).saturating_add(32) <= b.len()
+}
+
+/// The points of a mesh of `n` at `frame` of the point cache `b`, between two samples even between them. `from` is that
+/// of the mesh. None if the cache is for a mesh with another number of points.
+#[inline(never)]
+pub fn moved(b: &[u8], from: &[u32], n: usize, frame: Real) -> Option<Vec<V3>> {
+    let (all, last) = (word(b, 16), word(b, 28).saturating_sub(1));
+    if all < n || from.is_empty() && all != n || from.iter().any(|i| *i as usize >= all) {
+        return None;
+    }
+    let (first, step) = (number(b, 20, 6, false), number(b, 24, 6, false));
+    let x = fmin(fmax((frame - first) / if step > rl(0.0) { step } else { rl(1.0) }, rl(0.0)), rl(last.f64()));
+    let k = x.to_usize().min(last);
+    let mix = x - k.f64();
+    let mut out = room(n);
+    for i in 0..n {
+        calm();
+        let i = from.get(i).map_or(i, |i| *i as usize);
+        let [p, q] = [k, k.up().min(last)].map(|k| three(b, k.wrapping_mul(all).wrapping_add(i).wrapping_mul(12).wrapping_add(32)));
+        out.put(p.add(q.sub(p).mul(mix)));
+    }
+    Some(out)
 }
 
 /// Nothing: an index that is missing.

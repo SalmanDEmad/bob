@@ -22,7 +22,7 @@ use crate::num::parse_f64;
 use crate::packed;
 use crate::export::unit_mm;
 use crate::cli::close;
-use crate::read::Loaded;
+use crate::read::{self, Loaded};
 use crate::text::{fail, Fail, Packed, Tight, Words, among, bool_word, find, ends, has, is, nth, same, starts, trim, lower, pack, st, Fixed, which, Word};
 
 // ------------------------------------------------------------------ lexer
@@ -3090,8 +3090,8 @@ impl Interp {
         // Primitives.
         a.diameters();
         let line = self.line;
-        if let Some(m) = primitive(name, &a, &mut self.assets, &mut self.missing_assets, line, self.strict, &mut self.scene.warn, &mut self.scene.tex)? {
-            self.timed = self.timed || m.mat.gl > 0;
+        if let Some(m) = primitive(name, &a, self.time[0], &mut self.assets, &mut self.missing_assets, line, self.strict, &mut self.scene.warn, &mut self.scene.tex)? {
+            self.timed = self.timed || m.mat.gl > 0 || !m.mat.rest().is_empty();
             return Ok(mesh_val(place(m, &a)?));
         }
         if let Some(v) = self.rig_op(name, a)? {
@@ -5768,7 +5768,7 @@ fn extruded(a: &Args, z0: Real, z1: Real, strict: bool, warn: &mut Vec<String>, 
     ok.map(|_| m)
 }
 
-fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>, tex: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
+fn primitive(name: &str, a: &Args, frame: Real, assets: &mut Vec<Box<Loaded>>, missing: &mut Vec<(String, usize)>, line: usize, strict: bool, warn: &mut Vec<String>, tex: &mut Vec<String>) -> Result<Option<BoxMesh>, Fail> {
     let k = which(name, "box cube cyl cylinder cone sphere uvsphere icosphere torus pipe tube_cyl revolve lathe extrude2d prism polygon ngon tube sweep loft sheet arc_tube terrain text3d text plane gear thread helix load import mesh");
     let mut m = match k {
         /* box cube */ 0 | 1 => {
@@ -5953,6 +5953,29 @@ fn primitive(name: &str, a: &Args, assets: &mut Vec<Box<Loaded>>, missing: &mut 
                         }
                         return Err(e);
                     }
+                    let to = a.word(99, w!("cache"), "");
+                    let frame = a.num(99, w!("frame"), frame);
+                    if !to.is_empty() {
+                        // Until that file is there the mesh is as it is.
+                        if let Some(c) = asset(&to, assets, missing, line) {
+                            let from = if part.is_empty() { f.from.as_slice() } else { &[] };
+                            let Some(at) = read::moved(&c.cache, from, m.verts.len(), frame) else {
+                                return Err(words!(m!("load: cache= has another number of points than the mesh: "), read::word(&c.cache, 16), m!(", not "), m.verts.len()));
+                            };
+                            m.hold();
+                            // Its faces are cut into triangles as they lie in the file, the same in every frame.
+                            let (vs, ts) = m.tri_mesh();
+                            if vs.len() == m.verts.len() {
+                                m.faces.clear();
+                                for t in &ts {
+                                    m.tri(t[0], t[1], t[2]);
+                                }
+                            }
+                            let was = std::mem::replace(&mut m.verts, at);
+                            m.drape(None);
+                            m.mat.set_rest(was);
+                        }
+                    }
                     if up {
                         m.hold();
                         for v in m.verts.iter_mut() {
@@ -5992,11 +6015,17 @@ fn loaded<'a>(a: &Args, assets: &'a Vec<Box<Loaded>>, missing: &mut Vec<(String,
         Some(Value::Sym(s)) => st(s),
         _ => return Err(m!("load: missing path string").fail()),
     };
-    let f = assets.iter().find(|f| f.how == 0 && is(&f.path, &path));
-    if f.is_none() && !missing.iter().any(|m| is(&m.0, &path)) {
-        missing.put((path, line));
+    Ok(asset(&path, assets, missing, line))
+}
+
+/// The file at `path`, as `loaded` gives it.
+#[inline(never)]
+fn asset<'a>(path: &str, assets: &'a Vec<Box<Loaded>>, missing: &mut Vec<(String, usize)>, line: usize) -> Option<&'a Loaded> {
+    let f = assets.iter().find(|f| f.how == 0 && is(&f.path, path));
+    if f.is_none() && !missing.iter().any(|m| is(&m.0, path)) {
+        missing.put((st(path), line));
     }
-    Ok(f.map(|f| &**f))
+    f.map(|f| &**f)
 }
 
 /// thread(r_minor, r_major=1.15 r_minor, pitch=0.3 r_minor, turns=4, segs=28): Sculta's screw

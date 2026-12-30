@@ -166,6 +166,8 @@ pub struct More {
     /// Where rot() took the axes since the part was made, so that patterns turn with it.
     pub axes: [V3; 3],
     pub fur: Option<Arc<Fur>>,
+    /// Where the points were before load(cache=) moved them, none if it did not.
+    pub rest: Arc<Vec<V3>>,
 }
 
 /// A coat of hair, grass or pile, as fur() was told of it. `render` makes the strands.
@@ -286,7 +288,22 @@ impl Material {
         let bind = bind.or(self.bind().cloned());
         let uv = uv.unwrap_or_else(|| self.more.as_ref().map_or(Vec::new(), |m| copied(&m.uv)));
         let fur = fur.or(self.fur().cloned());
-        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur })));
+        let rest = self.more.as_ref().map_or(Arc::new(Vec::new()), |m| m.rest.clone());
+        renew(&mut self.more, Some(Arc::new(More { bind, uv, axes, fur, rest })));
+    }
+
+    /// Where the points were before load(cache=) moved them.
+    #[inline(never)]
+    pub fn rest(&self) -> &[V3] {
+        self.more.as_ref().map_or(&[], |m| &m.rest)
+    }
+
+    #[inline(never)]
+    pub fn set_rest(&mut self, rest: Vec<V3>) {
+        self.keep(None, None, self.axes(), None);
+        if let Some(m) = self.more.as_mut().and_then(Arc::get_mut) {
+            replace_by(&mut m.rest, Arc::new(rest));
+        }
     }
 
     #[inline(never)]

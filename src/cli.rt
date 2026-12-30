@@ -10,7 +10,7 @@ use crate::num::parse_f64;
 use crate::uv::{self, byte, decode_png, shrink};
 use crate::text::{fail, Fail, Words, find, has, is, among, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which};
 use crate::{coat, export, files, merge, read, render};
-use crate::conv::{Strict, ToF64, ToUsize};
+use crate::conv::{Strict, ToF64, ToU32, ToUsize};
 use crate::at::cold::{At, AtMut, StrSpan};
 
 const VERSION: &str = "1.4";
@@ -1634,6 +1634,13 @@ fn load_gltf(data: &Vec<u8>, f: &mut read::Loaded) {
 #[inline(never)]
 fn load_file(path: String) -> Result<Box<read::Loaded>, Fail> {
     let k = kind(&path, READS);
+    if kind(&path, "pc2") == 0 {
+        let cache = read_bytes("reading ", &path)?;
+        if !read::is_cache(&cache) {
+            return Err(words!(path, m!(": the file is empty, broken or cut short")));
+        }
+        return Ok(Box::new(read::Loaded { key: path_key(&path, true), path, cache, ..Default::default() }));
+    }
     if k > 99 {
         return Err(words!(m!("unsupported mesh format: "), path));
     }
@@ -1661,8 +1668,11 @@ fn load_file(path: String) -> Result<Box<read::Loaded>, Fail> {
     for m in f.parts.iter_mut().map(|p| &mut p.1).chain(f.shades.iter_mut().map(|s| &mut s.1)) {
         crate::math::calm();
         if k > 1 {
-            finish(m, rl(0.0), &mut f.why);
+            f.from = finish(m, rl(0.0), &mut f.why);
         }
+    }
+    if f.parts.len() != 1 {
+        f.from.clear();
     }
     free!(data);
     if f.why.is_empty() { Ok(all) } else { Err(words!(f.path, f.why)) }
@@ -1671,14 +1681,14 @@ fn load_file(path: String) -> Result<Box<read::Loaded>, Fail> {
 /// Joins the corners of `m` that are in one place, as those of a mesh that was read.
 #[inline(never)]
 pub fn close(m: &mut Mesh) {
-    finish(m, rl(0.0), &mut String::new());
+    let _ = finish(m, rl(0.0), &mut String::new());
 }
 
 /// Looks over a mesh that was read and joins its corners that are in one place. Adds to `why` what is
-/// wrong with it.
+/// wrong with it. If some are joined, gives for each that is left which of all it was.
 #[inline(never)]
-fn finish(m: &mut Mesh, least: Real, why: &mut String) {
-    let n = m.verts.len();
+fn finish(m: &mut Mesh, least: Real, why: &mut String) -> Vec<u32> {
+    let (n, mut from) = (m.verts.len(), Vec::new());
     if m.verts.iter().any(|v| !v.len2().is_finite()) {
         put!(*why, m!(": vertex coordinates must be finite numbers"));
     } else if m.faces.iter().any(|f| f.iter().any(|&i| i as usize >= n)) {
@@ -1686,13 +1696,23 @@ fn finish(m: &mut Mesh, least: Real, why: &mut String) {
     }
     if why.is_empty() {
         let (lo, hi) = m.bbox();
+        let mut was = copied(&m.verts);
         weld(m, 1e-6 * fmax(least, hi.sub(lo).len()));
         if m.verts.len() < n {
+            // The first of those in one place stays, and all that stay are in their old order.
+            for (i, p) in was.iter().enumerate() {
+                calm();
+                if m.verts.get(from.len()) == Some(p) {
+                    from.put(i.u32());
+                }
+            }
             // The UVs go where the points are now.
             m.hold();
             m.drape(None);
         }
+        free!(was);
     }
+    from
 }
 
 /// Reads an STL or OBJ file.
@@ -1762,7 +1782,8 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
     if has {
         m.mat.set(None, on);
     }
-    finish(m, rl(1.0), why);
+    let from = finish(m, rl(1.0), why);
+    f.from = from;
 }
 
 /// Evaluates the script, reading mesh files it asks for into `it.assets` and rerunning until

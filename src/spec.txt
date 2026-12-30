@@ -132,6 +132,7 @@ gear(teeth,module=1,h=1,pressure_angle=20,bore=0): involute spur gear, centred o
 thread(r_minor,r_major=1.15*r_minor,pitch=0.3*r_minor,turns=4,segs=28): screw thread from z=0 to pitch*turns; on a bolt: align_z0(z) it a little into the head, then add(); a nut or lid that fits: cut(rod_and_thread | offset(0.3)), in mm
 text3d("TEXT",size=0.5,depth=0.1,lang=en): block letters A-Z 0-9 -._:&!?',/+() and Turkish ones, centred in x and y, on z=0; lang=tr draws i with its dot
 load("file.stl|.obj|.glb|.gltf|.3mf|.ply|.off",yup=,part="name"): a mesh (alias import; yup turns Y-up into Z-up, which GLB does itself), all of the file or one part; as a statement, load(f,parts=true) adds every part by its name. GLB brings its PNG and JPEG pictures: with several materials by parts=true
+ load("a.obj",cache="a.pc2",frame=): the same mesh with the places that a point cache has for its points at this frame, or at frame=. Its look stays on it as in the file. In films, for cloth, faces and all that changes shape (.pc2: what Blender's Mesh Cache modifier reads)
 resample(pts,segs=24,cubic=true,smooth=0): an open path as segs+1 points, even by point index; smooth (0 to 1) relaxes corners first
 bezier(pts,segs=24) spline(pts,n=8,closed=false): smooth 2D/3D curves for paths and profiles
 nurbs(pts,degree=3,segs=32,weights=[...]) (alias bspline; degree 1 to 5): from the first point to the last, pulled toward the others, harder by a larger weight

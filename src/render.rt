@@ -4201,19 +4201,24 @@ fn at_rest(m: &Mesh, sh: &crate::export::Shaded, turns: bool) -> Vec<V3> {
         }
         same || furry
     });
+    let n = m.verts.len();
+    // Those of load(cache=) are as the file has them, wherever the part went after that.
+    let own = Some(m.mat.rest()).filter(|r| bind.is_none() && !r.is_empty() && r.len() == n);
+    if own.is_some() {
+        ax = AXES;
+    }
     let mut x = Vec::new();
-    if bind.is_none() && ax == AXES {
+    if bind.is_none() && own.is_none() && ax == AXES {
         return x;
     }
     // After the vertices come the corners of the triangles: some are middles of faces, which the
     // part has no vertex for.
-    let n = m.verts.len();
     let mut i = 0;
     while i < n.plus(sh.idx.len()) {
         let mut k = i;
         let mut p = V3::zero();
         if i < n {
-            p = bind.map_or(*m.verts.at(i), |b| b.rest.at(i).p);
+            p = bind.map_or(*own.unwrap_or(&m.verts).at(i), |b| b.rest.at(i).p);
         } else {
             k = *sh.idx.at(i.minus(n)) as usize;
             p = sh.at(i.minus(n));
@@ -5187,7 +5192,7 @@ fn stirred(h: u64, v: &V3) -> u64 {
 #[inline(never)]
 fn shape(p: &Mesh, sc: &Scene, unit: Real) -> u64 {
     let m = &p.mat;
-    if m.bind().is_some() {
+    if m.bind().is_some() || !m.rest().is_empty() {
         return 0;
     }
     let mut h = crate::rig::mark(&p.verts, stirred(u64::from(sc.render.photo) << 1 | u64::from(sc.render.fast), &v3(unit, sc.render.round, rl(0.0))));
