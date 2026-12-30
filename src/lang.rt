@@ -4616,7 +4616,7 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
     if a.kw(w!("wear")).is_some() {
         m.fin = FN_NONE;
     }
-    a.set("aniso rough_var", &mut [To::Num(&mut m.aniso), To::Num(&mut m.rough_var)]);
+    a.set("aniso rough_var specular", &mut [To::Num(&mut m.aniso), To::Num(&mut m.rough_var), To::Num(&mut m.specular)]);
     let mut b = a.word(99, w!("brush"), "");
     if !b.is_empty() {
         m.brush = if w!("spun").is(&b) { 1 } else if w!("sunburst").is(&b) { 2 } else { 0 };

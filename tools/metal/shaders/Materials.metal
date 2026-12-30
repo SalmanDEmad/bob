@@ -457,15 +457,16 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
     out.transmission = saturate(m.pbr.z);
     out.ior = max(m.pbr.w, 1.0001f);
     float r = (max(m.pbr.w, 1.0f) - 1.0f) / (max(m.pbr.w, 1.0f) + 1.0f);
-    out.f0 = max(min(1.186f * r * r, 0.04f), r * r) + gloss*0.6f*lum(m.secondary.xyz);
+    out.f0 = max(min(1.186f * r * r, 0.04f), r * r) * (1.0f - float(m.images.w >> 16) / 65535.0f) + gloss*0.6f*lum(m.secondary.xyz);
     out.sheen = saturate(m.finish.y);
     out.alpha = saturate(m.color.w);
     out.cc_a = 0.0025f;
     out.edge = m.edge.xyz;
     out.asp = sqrt(1.0f - 0.9f*saturate(m.finish.z));
     // Spun grooves are circular, sunburst grooves radial. Roughness runs across them.
-    out.bt = m.images.w == 1u ? float3(local.x, local.y, 0.0f) :
-             m.images.w == 2u ? float3(-local.y, local.x, 0.0f) : float3(0.0f);
+    uint brush = m.images.w & 0xffffu;
+    out.bt = brush == 1u ? float3(local.x, local.y, 0.0f) :
+             brush == 2u ? float3(-local.y, local.x, 0.0f) : float3(0.0f);
     out.lam = false;
     return out;
 }

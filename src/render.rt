@@ -1261,7 +1261,7 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
             transmission: clamp(m.transmission, rl(0.0), rl(1.0)),
             ior: fmax(m.ior, rl(1.0001)),
             // Coated glass mirrors more than plain, by how light it is.
-            f0: head_on(m.ior) + gloss * 0.6 * m.color2.lum(),
+            f0: head_on(m.ior) * clamp(m.specular, rl(0.0), rl(1.0)) + gloss * 0.6 * m.color2.lum(),
             clearcoat: clamp(coat, rl(0.0), rl(1.0)),
             sheen: clamp(m.sheen, rl(0.0), rl(1.0)),
             emit,
@@ -5202,7 +5202,7 @@ fn shape(p: &Mesh, sc: &Scene, unit: Real) -> u64 {
     let (alpha, cut) = sc.cut(m);
     let more = [
         v3(alpha, m.metallic, m.roughness), v3(m.emission_strength, m.transmission, m.ior), v3(m.depth, m.clearcoat, m.sheen), v3(m.shader_scale, m.bump, m.snow),
-        v3(m.lit, m.aniso, m.rough_var), v3(m.fin_k, m.vary, m.tscale), v3(m.sss, p.smooth, cut + if m.gl > 0 { 4.0 } else { 0.0 }),
+        v3(m.lit, m.aniso, m.rough_var), v3(m.fin_k, m.vary, m.tscale), v3(m.sss, p.smooth, cut + if m.gl > 0 { 4.0 } else { 0.0 }), V3::splat(m.specular),
     ];
     tally(&mut h, V3::zero(), &more);
     tally(&mut h, V3::zero(), &m.axes());

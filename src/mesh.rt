@@ -99,6 +99,8 @@ pub struct Material {
     /// inside. 0 tints once per surface crossed.
     pub depth: Real,
     pub clearcoat: Real,
+    /// How much of the usual a non-metal mirrors, 0..1.
+    pub specular: Real,
     pub sheen: Real,
     /// Procedural shader: "" | checker | noise | marble | wood | gradient | brick | voronoi | wave | stripes
     pub shader: String,
@@ -202,6 +204,7 @@ impl Clone for Material {
             ior: self.ior,
             depth: self.depth,
             clearcoat: self.clearcoat,
+            specular: self.specular,
             sheen: self.sheen,
             shader: st(&self.shader),
             sk: self.sk,
@@ -390,6 +393,7 @@ impl Material {
             ior: rl(1.45),
             depth: rl(0.0),
             clearcoat: rl(0.0),
+            specular: rl(1.0),
             sheen: rl(0.0),
             shader: String::new(),
             sk: 0,

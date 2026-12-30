@@ -375,7 +375,7 @@ fn uses(all: &mut Vec<usize>, k: usize) {
     }
 }
 
-const EXTENSIONS: Packed = m!("KHR_materials_emissive_strength KHR_materials_transmission KHR_materials_ior KHR_materials_clearcoat KHR_materials_sheen KHR_lights_punctual");
+const EXTENSIONS: Packed = m!("KHR_materials_emissive_strength KHR_materials_transmission KHR_materials_ior KHR_materials_clearcoat KHR_materials_sheen KHR_lights_punctual KHR_materials_specular");
 
 #[inline(never)]
 pub fn stl(parts: &Vec<&Mesh>) -> Vec<u8> {
@@ -806,6 +806,10 @@ fn material(mt: &Material, open: bool, one: bool, scene: Option<&Scene>, pics: &
     if mt.sheen > rl(0.0) {
         put!(ext, Sep, t!("\"KHR_materials_sheen\":{\"sheenColorFactor\":"), &mt.color.mul(mt.sheen), t!(",\"sheenRoughnessFactor\":0.5}"));
         uses(ext_used, 4);
+    }
+    if mt.specular < rl(1.0) {
+        put!(ext, Sep, t!("\"KHR_materials_specular\":{\"specularFactor\":"), Jf(clamp(mt.specular, rl(0.0), rl(1.0))), '}');
+        uses(ext_used, 6);
     }
     let base = mean_color(mt);
     let (alpha, cut) = scene.map_or((mt.alpha, rl(0.0)), |s| s.cut(mt));

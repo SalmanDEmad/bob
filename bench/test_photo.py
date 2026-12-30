@@ -28,6 +28,18 @@ def spread(values):
 
 
 class Photo(unittest.TestCase):
+    def test_specular(self):
+        # A black slab under an even sky shows what it mirrors and nothing else.
+        def light(more):
+            rows = above('a = box(8,6,0.1) | mat("a", roughness=0.3, round=0, wear=0, %s)\nrender(tonemap="none")\n' % more)
+            return sum(((sum(p) / 765 + 0.055) / 1.055) ** 2.4 if sum(p) > 31 else sum(p) / 9883.8 for r in rows for p in r) / 4800
+        full, half, none = (light("color=(0,0,0), specular=%s" % x) for x in ("1", "0.5", "0"))
+        self.assertAlmostEqual(half / full, 0.5, delta=0.05)
+        self.assertGreater(full, 0.02)
+        self.assertLess(none, 0.001)
+        # A metal mirrors as its colour says.
+        self.assertAlmostEqual(light("color=(0.5,0.5,0.5), metallic=1, specular=0"), light("color=(0.5,0.5,0.5), metallic=1"), delta=0.002)
+
     def test_pieces_differ(self):
         def colours(n, more):
             row = "a = join([box(1,1,0.2) | bevel(all,0.01) | move(1.4*i-2.8,0,0) for i in range(%d)]) | mat(color=(0.6,0.3,0.2), round=0%s)"

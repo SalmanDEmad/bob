@@ -150,7 +150,7 @@ fn material(m: &Material, tex: Place) -> RawMat {
             xyz(tex.2, m.fin as f32),
             xyz(tex.3, m.fin_k.to_f32()),
         ],
-        images: [m.ti[0] as u32, m.ti[1] as u32, m.ti[2] as u32, m.brush as u32],
+        images: [m.ti[0] as u32, m.ti[1] as u32, m.ti[2] as u32, m.brush as u32 | (((1.0 - m.specular.to_f32().clamp(0.0, 1.0)) * 65535.0).round() as u32) << 16],
     }
 }
 

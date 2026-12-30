@@ -20,7 +20,7 @@ struct RawMat {
     float4 sssColor;    // w bitcast: 1-based clearcoat picture, and normal map times 65536 (0 = none)
     float4 grain;       // xyz direction the piece runs in, w finish (0 or 1 = none, 2 solid, 3 cloth)
     float4 thin;        // xyz its thinnest way across, w lumps of the finish to a unit of length
-    uint4 images;       // xyz 1-based colour, roughness, bump (0 = none), w brush
+    uint4 images;       // xyz 1-based colour, roughness, bump (0 = none), w brush, and in the upper half how much less than usual it mirrors
 };
 
 struct Mat {
