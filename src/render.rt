@@ -3851,19 +3851,25 @@ fn agx_curve(x: Real) -> Real {
 }
 
 #[inline(never)]
-fn agx(c: V3) -> V3 {
-    let r = agx_curve(c.dot(vf(0.8425, 0.0784, 0.0792)));
-    let g = agx_curve(c.dot(vf(0.0423, 0.8785, 0.0792)));
-    let b = agx_curve(c.dot(vf(0.0424, 0.0784, 0.8791)));
+fn agx(c: V3, by: Real) -> V3 {
+    let c = steeper(v3(c.dot(vf(0.8425, 0.0784, 0.0792)), c.dot(vf(0.0423, 0.8785, 0.0792)), c.dot(vf(0.0424, 0.0784, 0.8791))), by);
+    let (r, g, b) = (agx_curve(c.x), agx_curve(c.y), agx_curve(c.z));
     let o = v3(1.1969 * r - 0.098 * g - 0.099 * b, -0.0529 * r + 1.1519 * g - 0.099 * b, -0.053 * r - 0.098 * g + 1.1511 * b);
     v3(fmax(o.x, rl(0.0)).powf(rl(2.2)), fmax(o.y, rl(0.0)).powf(rl(2.2)), fmax(o.z, rl(0.0)).powf(rl(2.2)))
+}
+
+/// The light `c` with `by` times the contrast. Mid grey stays.
+#[inline(never)]
+fn steeper(c: V3, by: Real) -> V3 {
+    let f = |x: Real| 0.18 * (fmax(x, rl(0.0)) / 0.18).powf(by);
+    if by == rl(1.0) { c } else { v3(f(c.x), f(c.y), f(c.z)) }
 }
 
 /// AgX with the contrast of a print about mid grey, for the photographic look: `tone` mixes it with the
 /// ACES curve, so that highlights roll off softly and colours stay.
 fn film(c: V3) -> V3 {
     let f = |x: Real| 0.18 * (fmax(x, rl(0.0)) * 6.0).powf(rl(1.3));
-    agx(v3(f(c.x), f(c.y), f(c.z)))
+    agx(v3(f(c.x), f(c.y), f(c.z)), rl(1.0))
 }
 
 pub fn srgb(x: Real) -> Real {
@@ -4784,7 +4790,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     }
     // Tone map and encode rows in parallel.
     let tm = rs.tonemap;
-    let rows = par_rows(h, 1, threads, &Work::Tone(&color, w, tm, exp));
+    let rows = par_rows(h, 1, threads, &Work::Tone(&color, w, tm, exp, rs.contrast));
     let mut rgb = room(w.times(h).times(3));
     for r in &rows {
         calm();
@@ -4900,14 +4906,15 @@ pub fn visibility(sc: &Scene) -> Visibility {
 }
 
 /// Row y of the image tone mapped with curve `tm` at exposure `exp`: 255 x the sRGB value plus
-/// a half, per channel.
-fn tone_row(color: &Vec<V3>, w: usize, y: usize, tm: usize, exp: f64) -> Vec<f32> {
+/// a half, per channel. `by` is the contrast, which AgX has in its own gamut.
+fn tone_row(color: &Vec<V3>, w: usize, y: usize, tm: usize, exp: f64, by: Real) -> Vec<f32> {
     let mut row = room(w.times(3));
     let mut i = y.times(w);
     while i < y.plus(1).times(w) {
-        let c = (*color.at(i));
-        let ag = if tm == 1 { agx(c.mul(rl(exp))) } else if tm == 6 { film(c.mul(rl(exp))) } else { V3::zero() };
-        let q = |k: usize| clamp(srgb(tone(tm, c.axis(k) * exp, ag.axis(k))), rl(0.0), rl(1.0)) * 255.0 + 0.5;
+        let c = color.at(i).mul(rl(exp));
+        let c = if tm == 1 { agx(c, by) } else { steeper(c, by) };
+        let ag = if tm == 6 { film(c) } else { c };
+        let q = |k: usize| clamp(srgb(tone(tm, c.axis(k), ag.axis(k))), rl(0.0), rl(1.0)) * 255.0 + 0.5;
         for k in [0, 1, 2] {
             row.push(q(k).to_f32());
         }
@@ -5703,7 +5710,7 @@ enum Work<'a> {
     Trace(&'a Ctx<'a>, &'a Cam, u64, [usize; 3], Real, Option<(&'a Mutex<Rows>, &'a Rows)>, Real),
     Lack(&'a Rows, usize, usize, usize, Real),
     Fall(&'a Ctx<'a>, &'a Cam, u64, usize, Real, usize, usize),
-    Tone(&'a Vec<V3>, usize, usize, f64),
+    Tone(&'a Vec<V3>, usize, usize, f64, Real),
     Prep(&'a Rows, usize, usize),
     Band(&'a Rows, usize, &'a Rows, usize, usize, usize),
     Draw(&'a draw::Stage<'a>, draw::Job<'a>),
@@ -5717,7 +5724,7 @@ impl Work<'_> {
             Work::Trace(ctx, cam, seed, [w, h, spp], aspect, was, by) => render_row(ctx, cam, seed, w, h, spp, aspect, y, was, by),
             Work::Lack(t, w, some, spp, exp) => lack(t, w, some, spp, exp, y),
             Work::Fall(c, cam, seed, spp, open, w, h) => drift(c, cam, y.times(1024), seed, spp, open, w, h),
-            Work::Tone(color, w, tm, exp) => tone_row(color, w, y, tm, exp),
+            Work::Tone(color, w, tm, exp, by) => tone_row(color, w, y, tm, exp, by),
             Work::Prep(t, w, h) => denoise_prep(t, w, h, y),
             Work::Band(cur, base, t, w, h, step) => return denoise_band(cur, base, t, w, h, y, step),
             Work::Draw(st, job) => return st.rows(&job, y),

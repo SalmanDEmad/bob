@@ -58,7 +58,7 @@ snow(amount=1, size=1, wind=(x,y,z) in m/s or a number along x, gust=0..1, fog=d
 rain(amount=1, size=1, wind=, gust=, fog=, wet=0..1) also wets what faces up, with puddles. Lying snow is yours to make: mat("snow", color=(0.9,0.92,0.95), subsurface=0.4, sss_radius=0.02)
 fog(density=0.02, height=m): lit by lamps, sun and glowing parts, with halos and beams; 0.02 hides what is 200 m off. wind((x,y,z), gust=0.4): the wind for snow, rain, fog and fur. Render on the CPU
  world(hdri="f.hdr", rotation=deg, strength=): light and backdrop, equirectangular
-render(size=(w,h), spp=32, bounces=6 (12 with glass or water), denoise=true, exposure=0, ground=true, view=iso|front|back|left|right|top, tonemap=aces|filmic|agx|none, studio=false, clamp=10, bloom=auto|0..1, round=m, lens=0..1, transparent=false, fast=false, seed=, threads=)
+render(size=(w,h), spp=32, bounces=6 (12 with glass or water), denoise=true, exposure=0, ground=true, view=iso|front|back|left|right|top, tonemap=aces|filmic|agx|none, contrast=1, studio=false, clamp=10, bloom=auto|0..1, round=m, lens=0..1, transparent=false, fast=false, seed=, threads=)
  Without exposure=, a far too bright picture is darkened. lens: vignetting, fringes, grain. transparent: RGBA PNG without ground or sky (sky still lights). ground(color=, roughness=, shader=...) is under the lowest part; ground=false if things hang
 photo(as render()): a photograph: the lens is focused on what look= is at (camera(aperture=0): all sharp), film tones, grain, spp=96, and by default a room lit by a window on the left instead of the studio
 terrain(sx,sy,height,res=128,seed=0,octaves=6,ridged=false,falloff=0..0.5,scale=feature size,flat=(x,y,r) lake basin): solid heightfield, flat ground at z=0

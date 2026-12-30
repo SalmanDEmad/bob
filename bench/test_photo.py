@@ -28,6 +28,16 @@ def spread(values):
 
 
 class Photo(unittest.TestCase):
+    def test_contrast(self):
+        def grey(light, curve, more=""):
+            return pixels(run("world(color=(%g,%g,%g))\na = box(0.01)\ncamera((9,9,9),(20,20,20))\nrender(size=(8,8), spp=4, exposure=0, bloom=0, ground=false, tonemap=%s%s)\n" % (light, light, light, curve, more), "a.png"))[4][4][1]
+        for curve in ("aces", "filmic", "agx", "none"):
+            with self.subTest(curve=curve):
+                self.assertEqual(grey(0.4614, curve), grey(0.4614, curve, ", contrast=1.4"))
+                self.assertEqual(grey(0.25, curve), grey(0.25, curve, ", contrast=1"))
+                self.assertGreater(grey(0.25, curve), grey(0.25, curve, ", contrast=1.4") + 10)
+                self.assertLess(grey(0.67, curve), grey(0.67, curve, ", contrast=1.4"))
+
     def test_pieces_differ(self):
         def colours(n, more):
             row = "a = join([box(1,1,0.2) | bevel(all,0.01) | move(1.4*i-2.8,0,0) for i in range(%d)]) | mat(color=(0.6,0.3,0.2), round=0%s)"

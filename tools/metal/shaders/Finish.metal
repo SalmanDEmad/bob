@@ -83,10 +83,14 @@ inline float3 finish_lens(constant Config &cfg, device const float4 *color, uint
     return float3(r, g, b) * v;
 }
 
-inline float3 finish_agx(float3 c) {
+// steeper() in render.rt.
+inline float3 finish_steeper(float3 c, float by) { return by == 1.0f ? c : 0.18f*pow(max(c, 0.0f)/0.18f, float3(by)); }
+
+inline float3 finish_agx(float3 c, float by) {
     float3 x = float3(dot(c, float3(0.8425f, 0.0784f, 0.0792f)),
                       dot(c, float3(0.0423f, 0.8785f, 0.0792f)),
                       dot(c, float3(0.0424f, 0.0784f, 0.8791f)));
+    x = finish_steeper(x, by);
     float3 v = saturate((log(max(x, 1e-10f)) * 1.442695f + 12.47393f) / 16.5f);
     float3 v2 = v*v, v4 = v2*v2;
     float3 q = 15.5f*v4*v2 - 40.14f*v4*v + 31.96f*v4 - 6.868f*v2*v
@@ -97,15 +101,16 @@ inline float3 finish_agx(float3 c) {
     return pow(max(o, 0.0f), float3(2.2f));
 }
 
-inline float3 finish_tone(float3 c, uint tone) {
-    if (tone == 1u) return finish_agx(c);
+inline float3 finish_tone(float3 c, uint tone, float by) {
+    if (tone == 1u) return finish_agx(c, by);
+    c = finish_steeper(c, by);
     if (tone == 2u) return saturate(1.0f - exp(-1.2f*c));
     if (tone >= 3u && tone != 6u) return saturate(c);
     // The ACES fit clips to white before x = 8. Cap the input to avoid overflow.
     float3 x = min(c * 0.8f, 8.0f);
     float3 aces = saturate(x * (2.51f*x + 0.03f) / (x * (2.43f*x + 0.59f) + 0.14f));
     // Photographic: half AgX with the contrast of a print, so that highlights roll off softly.
-    return tone == 6u ? 0.5f*(aces + finish_agx(0.18f*pow(6.0f*max(c, 0.0f), float3(1.3f)))) : aces;
+    return tone == 6u ? 0.5f*(aces + finish_agx(0.18f*pow(6.0f*max(c, 0.0f), float3(1.3f)), 1.0f)) : aces;
 }
 
 kernel void finish_image(constant Config &cfg [[buffer(0)]],
@@ -116,7 +121,7 @@ kernel void finish_image(constant Config &cfg [[buffer(0)]],
     if (any(p >= cfg.frame.xy)) return;
     uint i = p.y * cfg.frame.x + p.x;
     float3 c = settings.w > 0.0f ? finish_lens(cfg, color, p, settings.w) : color[i].xyz;
-    float3 t = finish_tone(c * settings.x, uint(settings.y));
+    float3 t = finish_tone(c * settings.x, uint(settings.y), cfg.world.room.w);
     float3 srgb = select(1.055f * pow(t, float3(1.0f/2.4f)) - 0.055f,
                          12.92f * t, t <= 0.0031308f);
     // Round coverage once. At up to 65536 spp the numerator fits in a uint.
