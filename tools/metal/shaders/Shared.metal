@@ -12,11 +12,11 @@ struct RawMat {
     float4 emission;    // xyz emissive * emission_strength, w lit
     float4 pbr;         // metallic, roughness, transmission, ior
     float4 finish;      // clearcoat, sheen, aniso, depth
-    float4 pattern;     // sk as float, bump, snow, tscale
+    float4 pattern;     // sk as float, bump, snow, tscale or below 0 where the UVs are in the row of a triangle
     float4 fx;          // round, wear, dirt, sss
     float4 edge;        // xyz edge tint, w rough_var
     float4 tex;         // xyz bbox centre, w half-height
-    float4 sssRadius;   // w bitcast: where a bent part's corners before the bend are, past its first edge record
+    float4 sssRadius;   // w bitcast: where a bent part's corners before the bend are in the row of a triangle
     float4 sssColor;    // w bitcast: 1-based clearcoat picture, and normal map times 65536 (0 = none)
     float4 grain;       // xyz direction the piece runs in, w finish (0 or 1 = none, 2 solid, 3 cloth)
     float4 thin;        // xyz its thinnest way across, w lumps of the finish to a unit of length

@@ -201,10 +201,6 @@ pub(super) fn render(
     if n > u32::MAX as usize / 3 || ctx.edges.len() > u32::MAX as usize {
         return Err("Metal triangle or edge index exceeds 32 bits".to_owned());
     }
-    // The number of UVs of a part tells where they are, in single precision.
-    if ctx.mats.iter().any(|m| m.tscale < super::rl(-16_777_216.0)) {
-        return Err("Metal supports up to 5.5 million triangles in a part with pictures on by UVs; use --cpu".to_owned());
-    }
     let mut vertices = Vec::with_capacity(n * 3);
     for t in &bvh.tris {
         for p in [t.p0, t.p0.add(t.e1), t.p0.add(t.e2)] {
@@ -215,13 +211,54 @@ pub(super) fn render(
             vertices.push(v);
         }
     }
-    let attrs: Vec<_> = bvh
-        .attrs
-        .iter()
-        .map(|a| [xyz(a.n0, f32::from_bits(a.mat)), xyz(a.n1, f32::from_bits(a.edge)), xyz(a.n2, 0.0)])
-        .collect();
-    let edges: Vec<_> = ctx.edges.iter().map(|&v| xyz(v, 0.0)).collect();
-    let materials: Vec<_> = ctx.mats.iter().zip(ctx.tex).map(|(m, &t)| material(m, t)).collect();
+    let mut materials: Vec<_> = ctx.mats.iter().zip(ctx.tex).map(|(m, &t)| material(m, t)).collect();
+    // What Ctx::edges has of a triangle goes in one row of numbers, only what there is: 9 for the rounded edges, if a
+    // triangle of the material has one, 6 for the UVs, NaN where it has none, and 9 for the corners before the bend. A
+    // material says where the last two are from the start of the row, counted from 1.
+    let edge = |k: usize| xyz(ctx.edges[k], 0.0);
+    let mut round = vec![false; ctx.mats.len()];
+    for a in bvh.attrs.iter().filter(|a| a.edge != u32::MAX) {
+        let r = &mut round[a.mat as usize];
+        *r = *r || (0..3).any(|k| edge(a.edge as usize * 3 + k) != [0.0; 4]);
+    }
+    let mut size = Vec::new();
+    for ((raw, m), r) in materials.iter_mut().zip(ctx.mats).zip(&round) {
+        let mut at = if *r { 9 } else { 0 };
+        if !r {
+            raw.fields[6][0] = 0.0;
+        }
+        if m.tscale < super::rl(0.0) {
+            raw.fields[5][3] = -1.0 - at as f32;
+            at += 6;
+        }
+        if m.rest > 0 {
+            raw.fields[9][3] = f32::from_bits(at + 1);
+            at += 9;
+        }
+        size.push(at as usize);
+    }
+    let mut edges: Vec<f32> = Vec::with_capacity(bvh.attrs.iter().filter(|a| a.edge != u32::MAX).map(|a| size[a.mat as usize]).sum());
+    let mut attrs = Vec::with_capacity(n);
+    for a in &bvh.attrs {
+        let (m, k, at) = (&ctx.mats[a.mat as usize], a.edge as usize * 3, edges.len());
+        if a.edge != u32::MAX {
+            if round[a.mat as usize] {
+                (0..3).for_each(|j| edges.extend(&edge(k + j)[..3]));
+            }
+            if m.tscale < super::rl(0.0) {
+                let k = k + (-m.tscale).to_i64() as usize;
+                let all = (k..k + 3).all(|k| ctx.edges[k].z > super::rl(0.0));
+                edges.extend((k..k + 3).flat_map(|k| if all { let [u, v, ..] = edge(k); [u, v] } else { [f32::NAN; 2] }));
+            }
+            if m.rest > 0 {
+                (0..3).for_each(|j| edges.extend(&edge(k + m.rest as usize + j)[..3]));
+            }
+        }
+        if edges.len() >= u32::MAX as usize {
+            return Err("Metal edge index exceeds 32 bits".to_owned());
+        }
+        attrs.push([xyz(a.n0, f32::from_bits(a.mat)), xyz(a.n1, f32::from_bits(if a.edge == u32::MAX { a.edge } else { at as u32 })), xyz(a.n2, 0.0)]);
+    }
     let lights: Vec<_> = ctx.lights.iter().map(light).collect();
     let emitters: Vec<_> = ctx
         .emit_tri

@@ -52,6 +52,12 @@ inline float3 geometric_normal(const thread Scene &sc, uint tri) {
     return unit(cross(v[1].xyz - v[0].xyz, v[2].xyz - v[0].xyz));
 }
 
+// Three numbers of the row of a triangle, which starts at the number in attrs[].n1.w.
+inline float3 three(const thread Scene &sc, uint i) {
+    const device float *x = (const device float *)sc.edges + i;
+    return float3(x[0], x[1], x[2]);
+}
+
 inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thread Hit &s,
                     float minT = 1e-7f, bool enterFirst = false) {
 #ifdef BOB_FUR
@@ -108,8 +114,8 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
                 float3 sides = float3(length(e2-e1), length(e2), length(e1));
                 float3 dist = bary * length(cross(e1,e2)) / max(sides, 1e-30f);
                 for (uint k = 0; k < 3; ++k) {
-                    float3 nb = sc.edges[3u*edge+k].xyz;
-                    if (dist[k] < radius && dot(nb,nb) > 0.0f)
+                    float3 nb = dist[k] < radius ? three(sc, edge + 3u*k) : float3(0.0f);
+                    if (dot(nb,nb) > 0.0f)
                         n = mix(n, nb, 0.5f - 0.5f * dist[k] / radius);
                 }
                 n = unit(n);
