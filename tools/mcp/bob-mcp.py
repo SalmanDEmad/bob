@@ -91,7 +91,7 @@ TOOLS = [
     },
     {
         "name": "render",
-        "description": "Render script (or path, edits) to out (.png .gif .y4m) and show the PNG. preview: small. "
+        "description": "Render script (or path, edits) to out (.png .gif .y4m .wav) and show the PNG. preview: small. "
         "fast: drawn, not ray traced (see Check in spec). "
         "size: WxH. show: width sent back (512; 0: none). frames>1 animates.",
         "inputSchema": {
@@ -965,7 +965,7 @@ def tool_render(args, job):
     cwd = work_dir(args)
     script = get_script(args, cwd)
     _, mode = find_bob()
-    argv = ["eval", "--json", "--render", prepare_out(out, cwd, mode, (".png", ".gif", ".y4m"))]
+    argv = ["eval", "--json", "--render", prepare_out(out, cwd, mode, (".png", ".gif", ".y4m", ".wav"))]
     size = get_str(args, "size")
     if size is not None:
         if not re.match(r"^\d{1,5}x\d{1,5}$", size.strip()):

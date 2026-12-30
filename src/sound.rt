@@ -1,0 +1,504 @@
+// Sound: the layers that a script names with sound(), mixed to one track beside the film.
+//
+// Only cli.rt reads and writes files: it asks each clip what it needs of its file (`Clip::wants`) and gives it that
+// piece, so a mix of any length takes little memory.
+
+use crate::at::{At, AtMut, Span};
+use crate::conv::{Strict, ToF64};
+use crate::math::*;
+use crate::real::{rl, Real};
+use crate::text::{Fail, Fixed};
+
+/// Samples a second of what Bob writes.
+pub const RATE: usize = 48000;
+/// How many samples are mixed at a time. The volume goes straight from the start of one block to that of the next.
+pub const BLOCK: usize = 480;
+
+/// A sound() of the script, as it is in one frame. Without a file it is the volume of the whole mix.
+#[derive(Drop)]
+pub struct Sound {
+    pub file: String,
+    pub name: String,
+    /// The name of the sounds that this one goes lower for.
+    pub under: String,
+    /// When it starts, in seconds of the film: once for each time that it is heard.
+    pub starts: Vec<Real>,
+    /// end= in the film, from= and to= in the file, the fades, loop=, peak= and duck=. Below 0 (peak: above 99) is not given.
+    pub num: [Real; 8],
+    /// The volume at the left and at the right, as factors: in the first frame, and then in the next ones if it is `timed`.
+    pub keys: Vec<[Real; 2]>,
+    /// Whether anything of it may differ from frame to frame.
+    pub timed: bool,
+}
+
+impl Sound {
+    /// Whether it is the same as `o` in another frame, but for the volume.
+    #[inline(never)]
+    pub fn same(&self, o: &Sound) -> bool {
+        crate::text::is(&self.file, &o.file) && self.starts == o.starts && self.num == o.num
+    }
+
+    /// The first sample that counts of its file `w`, and the one after the last.
+    #[inline(never)]
+    pub fn ends(&self, w: Wav) -> (usize, usize) {
+        let at = |t: Real| (t * w.rate.f64()).round().to_usize().min(w.len);
+        (at(self.num[1]), if self.num[2] < rl(0.0) { w.len } else { at(self.num[2]) })
+    }
+}
+
+/// What the head of a WAV file says: where its samples start, how many there are of each channel and a second, how many
+/// channels, the bytes of one sample, and whether those are floats.
+#[derive(Clone, Copy)]
+pub struct Wav {
+    at: usize,
+    len: usize,
+    rate: usize,
+    ch: usize,
+    size: usize,
+    float: bool,
+}
+
+/// `n` bytes of `b` from `i` on as a number, the lowest first.
+#[inline(never)]
+fn le(b: &[u8], i: usize, n: usize) -> usize {
+    let (mut v, mut k) = (0, n);
+    while k > 0 {
+        k = k.minus(1);
+        v = v << 8 | b.get(i.plus(k)).map_or(0, |x| *x) as usize;
+    }
+    v
+}
+
+impl Wav {
+    /// Reads the head `b` of a file of `size` bytes.
+    #[inline(never)]
+    pub fn new(b: &[u8], size: usize) -> Option<Wav> {
+        let mut w = Wav { at: 0, len: 0, rate: 0, ch: 0, size: 0, float: false };
+        let mut i = 12;
+        if b.get(..4) != Some(b"RIFF") || b.get(8..12) != Some(b"WAVE") {
+            return None;
+        }
+        while i.plus(8) <= b.len() {
+            calm();
+            let (n, at) = (le(b, i.plus(4), 4), i.plus(8));
+            if b.get(i..i.plus(4)) == Some(b"fmt ") {
+                // The kind of an extended head stands further on.
+                let kind = le(b, at, 2);
+                w.float = (if kind == 0xfffe { le(b, at.plus(24), 2) } else { kind }) == 3;
+                (w.ch, w.rate, w.size) = (le(b, at.plus(2), 2), le(b, at.plus(4), 4), le(b, at.plus(14), 2).plus(7) / 8);
+                if kind != 1 && kind != 0xfffe && !w.float || w.ch == 0 || w.rate < 1000 || w.rate > 400_000 || !(if w.float { w.size == 4 || w.size == 8 } else { w.size > 0 && w.size < 5 }) {
+                    return None;
+                }
+            } else if b.get(i..i.plus(4)) == Some(b"data") && w.ch > 0 {
+                w.at = at;
+                // Who writes to a pipe does not know the length.
+                w.len = n.min(size.saturating_sub(at)) / w.ch.times(w.size).max(1);
+                return Some(w);
+            }
+            i = at.plus(n).plus(n & 1);
+        }
+        None
+    }
+
+    /// The place in the file of sample `i`, and of the end.
+    pub fn byte(&self, i: usize) -> usize {
+        self.at.plus(i.min(self.len).times(self.ch.times(self.size)))
+    }
+
+    /// The sample at byte `i` of `b`.
+    #[inline(always)]
+    fn one(&self, b: &[u8], i: usize) -> Real {
+        let c = |k: usize| *b.at(i.plus(k)) as u32;
+        if self.size == 2 {
+            return rl(((c(0) << 16 | c(1) << 24).cast_signed()) as f64) * (1.0 / 2147483648.0);
+        }
+        let mut v = 0u64;
+        let mut k = 0;
+        // The last byte is the highest.
+        while k < self.size {
+            v = v >> 8 | (c(k) as u64) << 56;
+            k += 1;
+        }
+        let high = (v >> 32) as u32;
+        if self.float {
+            let (x, y) = (f32::from_bits(high), f64::from_bits(v));
+            return rl(if self.size == 4 && x.is_finite() { x as f64 } else if self.size == 8 && y.is_finite() { y } else { 0.0 });
+        }
+        // Those of 8 bits have their middle at 128.
+        rl((if self.size == 1 { high ^ 1 << 31 } else { high }).cast_signed() as f64) * (1.0 / 2147483648.0)
+    }
+
+    /// Puts the samples `lo` to `hi`, left and right, behind `out`. `b` is the piece of the file from byte `at` on; what is
+    /// not in it is silence.
+    #[inline(never)]
+    pub fn read(&self, b: &[u8], at: usize, lo: usize, hi: usize, out: &mut Vec<[Real; 2]>) {
+        let each = self.ch.times(self.size);
+        let right = if self.ch > 1 { self.size } else { 0 };
+        let mut i = self.at.plus(lo.times(each)).wrapping_sub(at);
+        for k in lo..hi {
+            calm();
+            let mut x = [rl(0.0); 2];
+            if k < self.len && i.saturating_add(each) <= b.len() {
+                x[0] = self.one(b, i);
+                x[1] = if right > 0 { self.one(b, i.plus(right)) } else { x[0] };
+            }
+            out.push(x);
+            i = i.wrapping_add(each);
+        }
+    }
+}
+
+/// One time that a sound is heard: the samples of the film from `start` to `stop`, which begin `skip` samples of the film
+/// after the place `from` in the file.
+#[derive(Drop)]
+pub struct Clip {
+    pub sound: usize,
+    pub wav: Wav,
+    pub start: usize,
+    pub stop: usize,
+    pub from: usize,
+    skip: usize,
+    /// How it goes up and down: from which sample of the film on, for how many. The second of each is where copies of a
+    /// loop overlap: there both together are as loud as one.
+    up: [(usize, usize); 2],
+    down: [(usize, usize); 2],
+    /// The factor that peak= asks for.
+    pub gain: Real,
+    /// A piece of the file, and where it starts there.
+    pub buf: Vec<u8>,
+    pub at: usize,
+}
+
+/// The seconds `t` in samples, up to some months.
+#[inline(never)]
+fn samples(t: Real) -> usize {
+    (t * RATE.f64()).round().to_usize().min(1 << 40)
+}
+
+/// Adds the clips of the sound `k`, `s`, whose file is `w`, to a film of `end` samples (`usize::MAX`: as long as its sounds).
+#[inline(never)]
+pub fn lay(out: &mut Vec<Clip>, k: usize, s: &Sound, w: Wav, end: usize) -> Result<(), Fail> {
+    let [till, _, _, fade_in, fade_out, round, _, _] = s.num;
+    let (from, to) = s.ends(w);
+    let secs = |n: usize| rl(n.f64()) / w.rate.f64();
+    let whole = samples(secs(to.max(from)) - secs(from));
+    if whole == 0 {
+        return Err(words!(m!("sound: nothing is left of "), &s.file, m!(" between from= and to=: it has "), Fixed(secs(w.len), 3), w!(" s")));
+    }
+    let stop = if till < rl(0.0) { end } else { samples(till).min(end) };
+    // 5 ms where it is cut, so that it does not click.
+    let soft = |t: Real, cut: bool| samples(if t < rl(0.0) { rl(if cut { 0.005 } else { 0.0 }) } else { t });
+    let blend = samples(round).min(whole / 2);
+    let again = round > rl(0.0) && stop < usize::MAX;
+    for t in &s.starts {
+        // Counted from long before the film, as it may start there.
+        let zero = 1usize << 40;
+        let mut from_at = zero.plus(samples(*t)).minus(samples(-*t).min(zero));
+        let rise = (from_at.saturating_sub(zero), soft(fade_in, from_at < zero || from > 0));
+        let mut n = 0usize;
+        loop {
+            calm();
+            let last = from_at.plus(whole).saturating_sub(zero);
+            let (at, skip) = (from_at.saturating_sub(zero), zero.saturating_sub(from_at));
+            // Where the whole of it ends.
+            let e = if again { stop } else { stop.min(last) };
+            if at < e.min(last) {
+                let cut = again || e < last || to < w.len;
+                out.put(Clip {
+                    sound: k,
+                    wav: w,
+                    start: at,
+                    stop: e.min(last),
+                    from,
+                    skip,
+                    up: [rise, (at, if n > 0 { blend } else { 0 })],
+                    down: [(e, soft(fade_out, cut)), (last, if again { blend } else { 0 })],
+                    gain: rl(1.0),
+                    buf: Vec::new(),
+                    at: 0,
+                });
+            }
+            n = n.up();
+            // The next one of a loop starts before this one ends.
+            from_at = from_at.plus(whole.minus(blend));
+            if !again || from_at.saturating_sub(zero) >= stop {
+                break;
+            }
+            if n > 100_000 {
+                return Err(m!("sound: loop= repeats a piece too short").fail());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Samples to each side that a sample between them is made of.
+const SIDE: usize = 12;
+
+/// For a file with `rate` samples a second: how much of each sample round it there is in one at each of the places between
+/// two samples where one of Bob's can be, and how many there are to each side. Empty if none is between.
+#[derive(Drop)]
+pub struct Sieve {
+    rate: usize,
+    side: usize,
+    row: Vec<Real>,
+}
+
+impl Sieve {
+    #[inline(never)]
+    fn new(rate: usize) -> Sieve {
+        // Taking samples out needs a lower limit for the tones that stay, so a longer row.
+        let wide = rl(rate.max(RATE).f64()) / RATE.f64();
+        let side = if rate == RATE { 0 } else { (wide * SIDE.f64()).ceil().to_usize() };
+        let mut row = Vec::new();
+        let step = gcd(rate, RATE);
+        let mut p = 0;
+        while p < RATE && side > 0 {
+            let from = row.len();
+            let mut sum = rl(0.0);
+            for k in 0..side.times(2) {
+                calm();
+                let x = (rl(k.f64()) - side.minus(1).f64() - rl(p.f64()) / RATE.f64()) / wide;
+                let a = x * PI;
+                let c = (a / (SIDE.times(2)).f64()).cos();
+                let y = if a.abs() < rl(1e-9) { rl(1.0) } else if x.abs() >= rl(SIDE.f64()) { rl(0.0) } else { a.sin() / a * c * c };
+                sum += y;
+                row.push(y);
+            }
+            for k in from..row.len() {
+                *row.at_mut(k) = *row.at(k) / sum;
+            }
+            p = p.plus(step);
+        }
+        Sieve { rate, side, row }
+    }
+}
+
+fn gcd(a: usize, b: usize) -> usize {
+    let (mut a, mut b) = (a, b);
+    while b > 0 {
+        calm();
+        (a, b) = (b, a.modulo(b));
+    }
+    a.max(1)
+}
+
+/// How far the sample `i` is up or down between `at` and `n` samples on, 0 to 1.
+#[inline(always)]
+fn ramp(i: usize, at: usize, n: usize) -> Real {
+    if i >= at.plus(n) { rl(1.0) } else { rl(i.saturating_sub(at).f64()) / n.f64() }
+}
+
+impl Clip {
+    /// Which samples of the file it needs for those of the film from `lo` to `hi`: the first, and the one after the last.
+    fn needs(&self, lo: usize, hi: usize, side: usize) -> (usize, usize) {
+        let q = |i: usize| i.minus(self.start).plus(self.skip).times(self.wav.rate).over(RATE).plus(self.from);
+        (q(lo).plus(1).saturating_sub(side.max(1)), q(hi).plus(side).plus(1))
+    }
+
+    /// Where in the film it is heard in block `k`.
+    fn span(&self, k: usize) -> (usize, usize) {
+        let b = k.times(BLOCK);
+        (b.max(self.start), b.plus(BLOCK).min(self.stop))
+    }
+
+    /// The bytes of the file, from and to, that it still needs for block `k`.
+    #[inline(never)]
+    pub fn wants(&self, k: usize, all: &Vec<Sieve>) -> Option<(usize, usize)> {
+        let (lo, hi) = self.span(k);
+        if lo >= hi {
+            return None;
+        }
+        let (a, b) = self.needs(lo, hi, all.iter().find(|s| s.rate == self.wav.rate).map_or(0, |s| s.side));
+        let (a, b) = (self.wav.byte(a), self.wav.byte(b));
+        if a >= self.at && b <= self.at.plus(self.buf.len()) { None } else { Some((a, b)) }
+    }
+
+    /// Adds what is heard of it in block `k` to `out`, with the volumes `g` at the start and at the end of the block. Gives
+    /// how much sound that was. `raw` is room for the samples of the file.
+    #[inline(never)]
+    fn mix(&self, k: usize, all: &Vec<Sieve>, g: [[Real; 2]; 2], raw: &mut Vec<[Real; 2]>, out: &mut Vec<[Real; 2]>) -> Real {
+        let (lo, hi) = self.span(k);
+        let mut sum = rl(0.0);
+        let Some(sieve) = all.iter().find(|s| s.rate == self.wav.rate) else { return sum };
+        let (w, side) = (self.wav, sieve.side);
+        // The samples of the file that count, with silence before the first.
+        let (a, b) = self.needs(lo, hi, side);
+        let q = lo.minus(self.start).plus(self.skip).times(w.rate);
+        let (mut at, mut part) = (q.over(RATE).plus(self.from), q.modulo(RATE));
+        raw.clear();
+        for _ in at.plus(1)..side {
+            raw.put([rl(0.0); 2]);
+        }
+        w.read(&self.buf, self.at, a, b, raw);
+        at = 0;
+        let (n, step) = (side.times(2), gcd(w.rate, RATE));
+        // Whether it is as loud all through the block.
+        let flat = self.up.iter().all(|u| lo >= u.0.plus(u.1)) && self.down.iter().all(|d| hi.plus(d.1) <= d.0);
+        let from = k.times(BLOCK);
+        let [a, b] = g.map(|g| [g[0] * self.gain, g[1] * self.gain]);
+        let d = [(b[0] - a[0]) / BLOCK.f64(), (b[1] - a[1]) / BLOCK.f64()];
+        let j = rl(lo.minus(from).f64());
+        let mut v = [a[0] + d[0] * j, a[1] + d[1] * j];
+        let mut i = lo;
+        while i < hi {
+            calm();
+            let mut x = *raw.at(at);
+            if n > 0 {
+                x = [rl(0.0); 2];
+                let row = part.over(step).times(n);
+                for (y, c) in raw.span(at, at.plus(n)).iter().zip(sieve.row.span(row, row.plus(n)).iter()) {
+                    x = [x[0] + y[0] * *c, x[1] + y[1] * *c];
+                }
+            }
+            part = part.plus(w.rate);
+            while part >= RATE {
+                calm();
+                part -= RATE;
+                at = at.plus(1);
+            }
+            let mut e = rl(1.0);
+            if !flat {
+                let [a, b] = self.up;
+                let [c, d] = self.down;
+                e = ramp(i, a.0, a.1) * ramp(i, b.0, b.1).sqrt() * ramp(c.0.saturating_sub(i), 0, c.1) * ramp(d.0.saturating_sub(i), 0, d.1).sqrt();
+            }
+            let y = [x[0] * v[0] * e, x[1] * v[1] * e];
+            let o = out.at_mut(i.minus(from));
+            *o = [o[0] + y[0], o[1] + y[1]];
+            sum = sum + y[0] * y[0] + y[1] * y[1];
+            v = [v[0] + d[0], v[1] + d[1]];
+            i += 1;
+        }
+        sum
+    }
+}
+
+/// A mix: its sounds, and each time that one is heard.
+#[derive(Drop)]
+pub struct Mix {
+    pub sounds: Vec<Sound>,
+    pub clips: Vec<Clip>,
+    pub sieves: Vec<Sieve>,
+    /// Samples a frame.
+    pub step: Real,
+    /// How much was heard of each sound in the last block, and how low each is for those that it is under, 0 to 1.
+    level: Vec<Real>,
+    low: Vec<Real>,
+    /// The highest sample, and where it is.
+    pub top: (Real, usize),
+}
+
+impl Mix {
+    #[inline(never)]
+    pub fn new() -> Mix {
+        Mix { sounds: Vec::new(), clips: Vec::new(), sieves: Vec::new(), step: rl(1.0), level: Vec::new(), low: Vec::new(), top: (rl(0.0), 0) }
+    }
+
+    /// To be called once the clips are there.
+    #[inline(never)]
+    pub fn start(&mut self) {
+        for c in &self.clips {
+            if !self.sieves.iter().any(|s| s.rate == c.wav.rate) {
+                self.sieves.put(Sieve::new(c.wav.rate));
+            }
+        }
+        for _ in &self.sounds {
+            self.level.put(rl(0.0));
+            self.low.put(rl(0.0));
+        }
+    }
+
+    /// The volumes of the sound `s` at the sample `i` of the film, `low` for others.
+    #[inline(never)]
+    fn volume(&self, s: usize, i: usize, low: Real) -> [Real; 2] {
+        let s = self.sounds.at(s);
+        let last = s.keys.len().minus(1);
+        let f = (rl(i.f64()) / self.step).min(rl(last.f64()));
+        let k = f.to_usize();
+        let (a, b, f) = (*s.keys.at(k), *s.keys.at(k.plus(1).min(last)), f - k.f64());
+        let duck = factor(-s.num[7] * low);
+        [(a[0] + (b[0] - a[0]) * f) * duck, (a[1] + (b[1] - a[1]) * f) * duck]
+    }
+
+    /// Mixes block `k` of a film of `end` samples and puts it behind `out`, as the 24 bits of a WAV file.
+    #[inline(never)]
+    pub fn block(&mut self, k: usize, end: usize, out: &mut Vec<u8>) {
+        let (mut sum, mut raw) = (filled(BLOCK, [rl(0.0); 2]), Vec::new());
+        let at = k.times(BLOCK);
+        let n = self.sounds.len();
+        // In 0.08 s it is two thirds of the way down, and in 0.4 s of the way up again.
+        let mut next = Vec::new();
+        for s in 0..n {
+            calm();
+            let one = self.sounds.at(s);
+            let was = *self.low.at(s);
+            let mut heard = rl(0.0);
+            if !one.under.is_empty() {
+                for (j, o) in self.sounds.iter().enumerate() {
+                    if crate::text::is(&o.name, &one.under) {
+                        heard = heard + *self.level.at(j);
+                    }
+                }
+            }
+            // All the way down from -40 dB on.
+            let to = ((heard / (2 * BLOCK).f64()).sqrt() * 100.0).min(rl(1.0));
+            next.put(was + (to - was) / if to > was { 8.0 } else { 40.0 });
+        }
+        let mut level = filled(n, rl(0.0));
+        // The volume of all, at the start and at the end.
+        let (mut g, mut h) = ([rl(1.0); 2], [rl(1.0); 2]);
+        for s in 0..n {
+            if self.sounds.at(s).file.is_empty() {
+                let (a, b) = (self.volume(s, at, rl(0.0)), self.volume(s, at.plus(BLOCK), rl(0.0)));
+                g = [g[0] * a[0], g[1] * a[1]];
+                h = [h[0] * b[0], h[1] * b[1]];
+            }
+        }
+        for c in &mut self.clips {
+            calm();
+            if c.stop <= at {
+                empty(&mut c.buf);
+            }
+        }
+        for c in &self.clips {
+            calm();
+            let (lo, hi) = c.span(k);
+            if lo < hi {
+                let v = [self.volume(c.sound, at, *self.low.at(c.sound)), self.volume(c.sound, at.plus(BLOCK), *next.at(c.sound))];
+                let x = c.mix(k, &self.sieves, v, &mut raw, &mut sum);
+                *level.at_mut(c.sound) = *level.at(c.sound) + x;
+            }
+        }
+        self.low = next;
+        self.level = level;
+        for (i, x) in sum.iter().enumerate() {
+            calm();
+            if at.plus(i) >= end {
+                break;
+            }
+            let f = rl(i.f64()) / BLOCK.f64();
+            for c in 0..2 {
+                let y = x[c] * (g[c] + (h[c] - g[c]) * f);
+                if y.abs() > self.top.0 {
+                    self.top = (y.abs(), at.plus(i));
+                }
+                let v = clamp(y * 8388607.0, rl(-8388607.0), rl(8388607.0)).round().to_i64();
+                crate::export::add(out, &[(v & 255) as u8, (v >> 8 & 255) as u8, (v >> 16 & 255) as u8]);
+            }
+        }
+        free!(sum, raw);
+    }
+}
+
+/// `db` decibels as a factor.
+#[inline(never)]
+pub fn factor(db: Real) -> Real {
+    if db == rl(0.0) { rl(1.0) } else { (db * (std::f64::consts::LN_10 / 20.0)).exp() }
+}
+
+/// A factor in decibels.
+#[inline(never)]
+pub fn decibels(x: Real) -> Real {
+    x.ln() * (20.0 / std::f64::consts::LN_10)
+}

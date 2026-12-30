@@ -16,6 +16,7 @@ use crate::gauge::*;
 use crate::mend::*;
 use crate::unwrap::unwrap;
 use crate::ops;
+use crate::sound::{factor, Sound};
 use crate::rig::{self, Rig};
 use std::sync::Arc;
 use crate::num::parse_f64;
@@ -1044,6 +1045,7 @@ pub struct Scene {
     pub images: Vec<Arc<Img>>,
     pub tex: Vec<String>,
     pub clips: Vec<Clip>,
+    pub sounds: Vec<Sound>,
     /// Metres a second that a ready-made motion of this clip covers.
     pub speed: Real,
 }
@@ -1087,6 +1089,7 @@ impl Scene {
             images: Vec::new(),
             tex: Vec::new(),
             clips: Vec::new(),
+            sounds: Vec::new(),
             speed: rl(0.0),
             last: String::new(),
             lights: Vec::new(),
@@ -1278,6 +1281,8 @@ pub struct Interp {
     /// that need not be bent for it (see `unread`) sets `still`.
     pub posing: bool,
     still: bool,
+    /// Set while only the sounds count: then no more of the script runs than they need (see `heard`).
+    pub hear: bool,
     /// The number of the clip that runs.
     clip: usize,
     /// What jiggle() worked out, kept from frame to frame.
@@ -1340,18 +1345,19 @@ struct Args<'a> {
 /// alignments and booleans.
 const WORDS: &str = " vertical horizontal top_rim bottom_rim outer_rim rim rims convex sharp seam cut_rim boundary all top bottom front back left right sides side x y z min center mid max true True false False ";
 
-/// Whether `e` has to do with the variable `n`.
+/// Whether `e` has to do with the variable or function `n`.
 #[inline(never)]
 fn reads(e: &Expr, n: &str) -> bool {
     match e {
         Expr::Num(_) => false,
-        Expr::Str(s) => has(s, n),
+        // It can name a part, but not that of a sound.
+        Expr::Str(s) => has(s, n) && !ends(s, ".wav"),
         Expr::Name(s) => is(s, n),
         Expr::List(xs) => xs.iter().any(|x| reads(x, n)),
         Expr::Comp(a, _, b, c) => reads(a, n) || reads(b, n) || c.iter().any(|x| reads(x, n)),
         Expr::Flat(a) | Expr::Neg(a) | Expr::Not(a) => reads(a, n),
         Expr::Bin(_, a, b, _) | Expr::Index(a, b) => reads(a, n) || reads(b, n),
-        Expr::Call(it, _, _) => it.1.iter().any(|x| reads(x, n)) || it.2.iter().any(|x| reads(&x.2, n)),
+        Expr::Call(it, _, _) => is(&it.0, n) || it.1.iter().any(|x| reads(x, n)) || it.2.iter().any(|x| reads(&x.2, n)),
         Expr::Cond(a, b, c) => reads(a, n) || reads(b, n) || reads(c, n),
     }
 }
@@ -1388,6 +1394,62 @@ fn unread(prog: &Vec<Stmt>, n: &str, mut e: &Expr) -> bool {
         }
     }
     true
+}
+
+/// Leaves of `prog` what its sounds need: the lines with sound() and the functions here, and what those read.
+#[inline(never)]
+fn heard(prog: Vec<Stmt>) -> Vec<Stmt> {
+    let mut names = st("sound render settings photo units clips");
+    let mut all = prog;
+    let mut out: Vec<Stmt> = Vec::new();
+    let mut n = 0;
+    // Functions first: one may call another that comes after it.
+    while n < names.len() {
+        crate::math::calm();
+        n = names.len();
+        for s in &all {
+            if let Stmt::Def(f) = s {
+                if !among(&f.name, &names) && calls(&f.body, &names) {
+                    put!(names, ' ', &f.name);
+                }
+            }
+        }
+    }
+    while let Some(s) = all.pop() {
+        let keep = match &s {
+            Stmt::Def(_) => true,
+            Stmt::Expr(e, _) => calls(e, &names),
+            Stmt::Assign(n, e, _) => calls(e, &names) || all.iter().chain(out.iter()).any(|x| match x {
+                Stmt::Def(f) => reads(&f.body, n) || f.params.iter().any(|p| p.1.iter().any(|e| reads(e, n))),
+                Stmt::Assign(..) | Stmt::Expr(..) => false,
+            }) || out.iter().any(|x| match x {
+                Stmt::Def(_) => false,
+                Stmt::Assign(_, e, _) => reads(e, n),
+                Stmt::Expr(e, _) => reads(e, n),
+            }),
+        };
+        if keep {
+            out.push(s);
+        } else {
+            let_go(s);
+        }
+    }
+    free!(names);
+    discard(all);
+    out.reverse();
+    out
+}
+
+/// Whether `e` has to do with one of `names`.
+#[inline(never)]
+fn calls(e: &Expr, names: &str) -> bool {
+    let mut i = 0;
+    loop {
+        let n = crate::text::word(names, &mut i);
+        if n.is_empty() || reads(e, n) {
+            return !n.is_empty();
+        }
+    }
 }
 
 /// `u` if it is the name of a unit.
@@ -2277,7 +2339,7 @@ pub fn once(warn: &mut Vec<String>, w: String) {
 impl Interp {
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, pick: 0, posing: false, still: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, pick: 0, posing: false, still: false, hear: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -2296,6 +2358,7 @@ impl Interp {
         self.renew();
         self.pick = old.pick;
         self.posing = old.posing;
+        self.hear = old.hear;
         self.held = old.held;
         let_go(old);
     }
@@ -2324,6 +2387,9 @@ impl Interp {
         let mut p = if k < 7 { parse(&unpacked(k, 0, usize::MAX))? } else { parse(s)? };
         for x in sets {
             crate::cli::set_var(&mut p, x)?;
+        }
+        if self.hear && self.line == 0 {
+            p = heard(p);
         }
         let p = std::rc::Rc::new(p);
         // Only for the next frame: a copy for nothing can cost more than the parsing of a small script.
@@ -2574,6 +2640,32 @@ impl Interp {
             self.ways.put([fall::wide(&speed), fall::wide(&spin), fall::wide(&one), fall::wide(&two)]);
         }
         Ok(v.clone())
+    }
+
+    /// sound("f.wav", start=0, ...): a layer of the sound of the film.
+    #[inline(never)]
+    fn sound(&mut self, a: &Args) -> Result<Value, Fail> {
+        let one = rl(-1.0);
+        let mut s = Sound { file: a.word(0, w!("file"), ""), name: a.word(99, w!("name"), ""), under: a.word(99, w!("under"), ""), starts: Vec::new(), num: [one, one, one, one, one, one, rl(100.0), rl(6.0)], keys: Vec::new(), timed: self.timed };
+        match a.get(1, w!("start")) {
+            None => s.starts.put(rl(0.0)),
+            Some(v) => {
+                for x in if let Value::List(xs) = v { xs.as_slice() } else { std::slice::from_ref(v) } {
+                    s.starts.put(a.num_of(x, "start", rl(0.0)));
+                }
+            }
+        }
+        if let Some(v) = a.kw(w!("fade")) {
+            let (x, y) = match items(v) { [x, y] => (x, y), _ => (v, v) };
+            (s.num[3], s.num[4]) = (a.num_of(x, "fade", one), a.num_of(y, "fade", one));
+        }
+        let (mut gain, mut pan) = (rl(0.0), rl(0.0));
+        let [end, from, to, _, _, round, peak, duck] = &mut s.num;
+        a.set("end from to loop peak duck gain pan", &mut [To::Num(end), To::Num(from), To::Num(to), To::Num(round), To::Num(peak), To::Num(duck), To::Num(&mut gain), To::Num(&mut pan)]);
+        // To one side, the other gets lower.
+        s.keys.put([pan, -pan].map(|p| factor(gain) * clamp(1.0 - p, rl(0.0), rl(1.0))));
+        self.scene.sounds.put(s);
+        Ok(Value::None)
     }
 
     /// Lets the parts fall that drop() named: where they are at the time t, or, in a still, once they lie.
@@ -3099,6 +3191,9 @@ impl Interp {
         }
         if w!("drop").is(name) {
             return self.drop(a);
+        }
+        if w!("sound").is(name) {
+            return self.sound(a);
         }
         if let Some(v) = sketch(name, a)? {
             return Ok(v);

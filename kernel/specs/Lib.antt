@@ -67,3 +67,13 @@ glb json bin =
       (Some (le32 1179937895 ++ le32 2 ++ le32 size
         ++ le32 (length j) ++ le32 1313821514 ++ j
         ++ cond empty [] (le32 (length b) ++ le32 5130562 ++ b))))
+
+-- The head of a WAV file -------------------------------------------------------------------------
+
+-- The RIFF head, the "fmt " chunk of 16 bytes (PCM, two channels, 48000 samples a second, 288000 bytes a second,
+-- six bytes for both channels, 24 bits each), and the head of the "data" chunk, whose samples follow.
+abbrev pub wav : ℕ → Option (List ℕ)
+wav samples = cond (ltb 700000000 samples) None
+  (Some (le32 1179011410 ++ le32 (36 + samples * 6) ++ le32 1163280727
+    ++ le32 544501094 ++ le32 16 ++ le32 131073 ++ le32 48000 ++ le32 288000 ++ le32 1572870
+    ++ le32 1635017060 ++ le32 (samples * 6)))

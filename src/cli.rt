@@ -9,7 +9,7 @@ use crate::mesh::*;
 use crate::num::parse_f64;
 use crate::uv::{self, byte, decode_png, shrink};
 use crate::text::{fail, Fail, Words, find, has, is, among, parse_i64, parse_usize, st, after, ends, nth, starts, word, Fixed, Piece, Quoted, Sep, lower, which};
-use crate::{coat, export, files, merge, read, render};
+use crate::{coat, export, files, merge, read, render, sound};
 use crate::conv::{Strict, ToF64, ToUsize};
 use crate::at::cold::{At, AtMut, StrSpan};
 
@@ -55,7 +55,7 @@ struct Opts {
 
 /// The formats that Bob reads, those that only load() has first, and writes.
 const READS: &str = "stl obj ply off 3mf glb gltf";
-const PICTURES: &str = "y4m gif png";
+const PICTURES: &str = "y4m gif png wav";
 const WRITES: &str = "stl obj glb 3mf step stp ply off amf dae x3d wrl usda usdz svg";
 
 /// Which of `list` the name of a file ends in, or `usize::MAX`.
@@ -165,8 +165,8 @@ fn parse_opts(args: &Vec<String>, start: usize) -> Result<Opts, Fail> {
             }
             /* --render */ 13 => {
                 // A PNG by one of these names would not open. Others, as f.png.tmp, are fine.
-                if among(after(&v, b'.'), "jpg jpeg webp exr hdr tif tiff bmp avif mp4 mov webm mkv avi JPG MP4") {
-                    return Err(words!(m!("--render writes .png, .gif or .y4m (for a video: ffmpeg -i f.y4m f.mp4), not "), v));
+                if among(after(&v, b'.'), "jpg jpeg webp exr hdr tif tiff bmp avif mp4 mov webm mkv avi mp3 ogg flac m4a JPG MP4") {
+                    return Err(words!(m!("--render writes .png, .gif, .y4m or .wav (for a video: ffmpeg -i f.y4m -i f.wav f.mp4), not "), v));
                 }
                 once(&mut o.renders, v);
             }
@@ -891,6 +891,148 @@ fn some_frames(it: &mut Interp, src: &str, o: &Opts, mut k: usize, end: usize, s
     }
 }
 
+/// Up to `n` bytes of the file at `path` from `at` on, and how many it has in all.
+#[unconfined]
+#[inline(never)]
+fn piece(path: &str, at: usize, n: usize) -> Result<(Vec<u8>, usize), Fail> {
+    use std::io::{Seek, SeekFrom};
+    let mut d = Vec::new();
+    let mut size = 0;
+    opened(std::fs::OpenOptions::new().read(true), path)
+        .and_then(|mut f| {
+            size = f.seek(SeekFrom::End(0))? as usize;
+            f.seek(SeekFrom::Start(at as u64))?;
+            d = filled(n.min(size.saturating_sub(at)), 0u8);
+            f.read_exact(&mut d)
+        })
+        .map_err(|e| io_failed("reading ", path, &e))?;
+    Ok((d, size))
+}
+
+/// Writes the sound of the script, `n` frames long, to every .wav that the command line names.
+#[unconfined]
+#[inline(never)]
+fn track(src: &str, o: &Opts, n: usize, fps: usize, written: &mut Vec<String>, warns: &mut Vec<String>) -> Result<(), Fail> {
+    let (mut it, mut mix) = (Box::new(Interp::new()), Box::new(sound::Mix::new()));
+    mix.step = rl(sound::RATE.f64()) / fps.f64();
+    let r = match hear(&mut it, &mut mix, src, o, n, fps) {
+        Ok(()) => write_track(&mut mix, o, n, written, warns),
+        e => e,
+    };
+    // Here, and not at each of the places where those return.
+    let_go(it);
+    let_go(mix);
+    r
+}
+
+/// Runs what the sounds need of the script, for each frame if anything of them follows the time.
+#[unconfined]
+#[inline(never)]
+fn hear(it: &mut Interp, mix: &mut sound::Mix, src: &str, o: &Opts, n: usize, fps: usize) -> Result<(), Fail> {
+    it.hear = true;
+    let mut f = 0;
+    while f < n && (f == 0 || mix.sounds.iter().any(|s| s.timed)) {
+        calm();
+        eval_loaded(it, src, o, rl(f.f64()), n, fps).map_err(|e| words!(w!("frame "), f, w!(": "), e))?;
+        let now = &mut it.scene.sounds;
+        if f == 0 {
+            std::mem::swap(now, &mut mix.sounds);
+        } else if now.len() != mix.sounds.len() || !now.iter().zip(mix.sounds.iter()).all(|(a, b)| a.same(b)) {
+            return Err(words!(w!("frame "), f, m!(": only gain= and pan= of a sound() may follow the time; start= says when it is heard, and every frame has the same sounds")));
+        } else {
+            for (s, x) in mix.sounds.iter_mut().zip(now.iter()) {
+                s.keys.put(*x.keys.at(0));
+            }
+        }
+        f = f.up();
+    }
+    if mix.sounds.iter().all(|s| s.file.is_empty()) {
+        return Err(m!("nothing to hear: the script has no sound(\"f.wav\")").fail());
+    }
+    Ok(())
+}
+
+/// Lays out the clips of the mix, `n` frames long, and mixes them.
+#[unconfined]
+#[inline(never)]
+fn write_track(mix: &mut sound::Mix, o: &Opts, n: usize, written: &mut Vec<String>, warns: &mut Vec<String>) -> Result<(), Fail> {
+    // Without frames the sound is as long as it takes.
+    let mut end = if n > 1 { (mix.step * n.f64()).round().to_usize() } else { usize::MAX };
+    let mut k = 0;
+    while k < mix.sounds.len() {
+        let s = mix.sounds.at(k);
+        let first = mix.clips.len();
+        k = k.up();
+        if s.file.is_empty() {
+            continue;
+        }
+        let (mut b, size) = piece(&s.file, 0, 1 << 16)?;
+        let w = sound::Wav::new(&b, size);
+        free!(b);
+        let w = w.ok_or_else(|| words!(w!("reading "), &s.file, m!(": not a WAV file with samples of 8 to 32 bits (ffmpeg -i IN f.wav makes one)")))?;
+        sound::lay(&mut mix.clips, k.minus(1), s, w, end)?;
+        if !s.under.is_empty() && !mix.sounds.iter().any(|x| is(&x.name, &s.under)) {
+            warns.put(cat!(m!("sound: under=\""), &s.under, m!("\", but no sound has that name=")));
+        }
+        if s.num[6] < rl(100.0) && first < mix.clips.len() {
+            let mut top = rl(1e-9);
+            let (mut i, to) = s.ends(w);
+            while i < to {
+                let j = to.min(i.plus(1 << 14));
+                let (mut b, _) = piece(&s.file, w.byte(i), w.byte(j).minus(w.byte(i)))?;
+                let mut x = Vec::new();
+                w.read(&b, w.byte(i), i, j, &mut x);
+                for [l, r] in &x {
+                    top = top.max(l.abs()).max(r.abs());
+                }
+                free!(b, x);
+                i = j;
+            }
+            for c in mix.clips.iter_mut().skip(first) {
+                c.gain = sound::factor(s.num[6]) / top;
+            }
+        }
+    }
+    if n < 2 {
+        end = mix.clips.iter().fold(0, |n, c| n.max(c.stop));
+    }
+    mix.start();
+    let mut out = kernel::wav(end).ok_or_else(|| m!("sound: too long for a WAV file").fail())?;
+    let (mut k, mut add) = (0, false);
+    while k.times(sound::BLOCK) < end || !add {
+        let mut i = 0;
+        while let Some(c) = mix.clips.get_mut(i) {
+            i = i.up();
+            if let Some((a, b)) = c.wants(k, &mix.sieves) {
+                (c.buf, c.at) = (piece(&mix.sounds.at(c.sound).file, a, b.minus(a).max(1 << 16))?.0, a);
+            }
+        }
+        mix.block(k, end, &mut out);
+        k = k.up();
+        // A second at a time.
+        if k % 100 == 0 || k.times(sound::BLOCK) >= end {
+            for path in &o.renders {
+                if kind(path, PICTURES) == 3 {
+                    put_file(path, &out, add)?;
+                    if !add {
+                        written.put(st(path));
+                    }
+                }
+            }
+            add = true;
+            empty(&mut out);
+        }
+    }
+    let (top, at) = mix.top;
+    if top > rl(1.0) {
+        // Rounded up, so that this much is enough.
+        let mut db = cat!(Fixed((sound::decibels(top) * 10.0).ceil() / 10.0, 1));
+        warns.put(cat!(m!("the sound is "), &db, m!(" dB too loud and cut off, most at "), Fixed(rl(at.f64()) / sound::RATE.f64(), 2), m!(" s: sound(gain=-"), &db, m!(") lowers all of it")));
+        free!(db);
+    }
+    Ok(())
+}
+
 /// The number, of kilobytes, after `key` in a file where Linux tells of memory. 0 elsewhere.
 #[unconfined]
 #[inline(never)]
@@ -940,6 +1082,9 @@ fn write_frame(img: render::Image, o: &Opts, k: usize, n: usize, fps: usize, wri
         let (w, h, px) = (img.w, img.h, &img.rgb);
         let mut f = st(path);
         let to = kind(path, PICTURES);
+        if to == 3 {
+            continue;
+        }
         let d = if to == 0 {
             export::y4m(w, h, fps, px, k == 0)
         } else if to == 1 {
@@ -1237,7 +1382,7 @@ fn allowed(o: &Opts, n: usize, fps: usize, past: &Vec<u64>) -> Result<(), Fail> 
     while i < m.plus(o.renders.len()) {
         let path = if i < m { o.outs.at(i) } else { o.renders.at(i.minus(m)) };
         // write_frame numbers every still, including a PNG with a temporary suffix.
-        let many = n > 1 && i >= m && kind(path, PICTURES) >= 2;
+        let many = n > 1 && i >= m && kind(path, PICTURES) >= 2 && kind(path, PICTURES) != 3;
         let mut f = if many { numbered(path, k) } else { st(path) };
         let key = path_key(&f, false);
         if past.iter().any(|p| *p == key) {
@@ -1290,6 +1435,8 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     let t0 = std::time::Instant::now();
     let src = src.as_ref().map_err(|e| st(e))?;
     let fps0 = if o.fps > 0 { o.fps } else { 30 };
+    let draws = o.renders.iter().any(|p| kind(p, PICTURES) != 3);
+    it.hear = !draws && !o.renders.is_empty() && o.outs.is_empty();
     let res = eval_loaded(&mut it, &src, o, rl(0.0), o.frames.max(1), fps0);
     let t_eval = t0.elapsed().as_secs_f64() * 1000.0;
     if let Err(e) = res {
@@ -1399,7 +1546,12 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         }
     }
     let t1 = std::time::Instant::now();
-    if n > 1 && !o.renders.is_empty() {
+    if o.renders.iter().any(|p| kind(p, PICTURES) == 3) {
+        track(&src, o, n, fps, &mut written, &mut warns)?;
+    } else if n > 1 && draws && !sc.sounds.is_empty() {
+        warns.put(cat!(m!("the film has sound(): --render f.wav writes that, on its own at once")));
+    }
+    if n > 1 && draws {
         // The box round all the film shows, from a few of its frames.
         let mut held = Held::new();
         // The highest that all of it is above in one of them.
@@ -1430,7 +1582,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         }
         it.held = held;
     }
-    let r = if o.renders.is_empty() { Ok(String::new()) } else { render_frames(&mut it, &src, o, n, fps, spent, &mut written) };
+    let r = if !draws { Ok(String::new()) } else { render_frames(&mut it, &src, o, n, fps, spent, &mut written) };
     let total = (spent + rl(t1.elapsed().as_secs_f64())) * 1000.0;
     let r = r.map(|stats| tell(o, &it.scene, tag, rl(t_eval), total, [&warns, &log, &*written], &pj, &lines, stats));
     // Here, and not at each of the places where `tell` returns.

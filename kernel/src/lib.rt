@@ -230,6 +230,31 @@ pub fn glb(mut json: Vec<u8>, mut bin: Vec<u8>) -> Option<Vec<u8>>
     Some(out)
 }
 
+/// The head of a WAV file with `samples` samples of 24 bits for the left and the right, 48000 a second.
+/// Returns `None` if the file would pass the format's limit of 2^32 - 1 bytes.
+#[total]
+pub fn wav(samples: usize) -> Option<Vec<u8>>
+    ensures { result ≡ specs.wav samples }
+{
+    if samples > 700000000 {
+        return None;
+    }
+    let bytes = samples * 6;
+    let mut out = Vec::new();
+    push_u32(&mut out, 0x46464952); // "RIFF"
+    push_u32(&mut out, (36 + bytes) as u32);
+    push_u32(&mut out, 0x45564157); // "WAVE"
+    push_u32(&mut out, 0x20746D66); // "fmt "
+    push_u32(&mut out, 16);
+    push_u32(&mut out, 0x00020001); // whole numbers, 2 channels
+    push_u32(&mut out, 48000);
+    push_u32(&mut out, 288000); // bytes a second
+    push_u32(&mut out, 0x00180006); // 6 bytes for both, 24 bits each
+    push_u32(&mut out, 0x61746164); // "data"
+    push_u32(&mut out, bytes as u32);
+    Some(out)
+}
+
 // ------------------------------------------------------------------------------------------------
 // Text
 

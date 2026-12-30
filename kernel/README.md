@@ -10,6 +10,7 @@ the crate. Everything else in Bob is in `../src`, also plain Rattle; its proofs 
 | `in_range(tris, n)` | Yes exactly when every corner is below `n`. |
 | `text(bytes)` | The text that the bytes are, or `None` exactly when they are not UTF-8. |
 | `glb(json, bin)` | The bytes of a GLB file, laid out as glTF 2.0's "Binary glTF Layout" says, or `None` past the format's 4 GB limit. |
+| `wav(samples)` | The 44 bytes at the head of a WAV file: PCM, 24 bits, stereo, 48000 Hz. `None` past 4 GB. |
 
 The definitions behind these contracts are in `specs/Lib.antt`. The proofs go in `proofs/`.
 
