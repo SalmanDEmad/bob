@@ -108,8 +108,9 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
                 float3 sides = float3(length(e2-e1), length(e2), length(e1));
                 float3 dist = bary * length(cross(e1,e2)) / max(sides, 1e-30f);
                 for (uint k = 0; k < 3; ++k) {
-                    float3 nb = sc.edges[3u*edge+k].xyz;
-                    if (dist[k] < radius && dot(nb,nb) > 0.0f)
+                    // A part without rounded edges may have fewer records.
+                    float3 nb = dist[k] < radius ? sc.edges[3u*edge+k].xyz : float3(0.0f);
+                    if (dot(nb,nb) > 0.0f)
                         n = mix(n, nb, 0.5f - 0.5f * dist[k] / radius);
                 }
                 n = unit(n);
@@ -130,6 +131,7 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
     s.front = d.z < 0.0f;
     s.n = s.ng = float3(0,0,s.front ? 1 : -1);
     s.mat = sc.cfg->counts.x;
+    s.tri = 0xffffffffu;
     return true;
 }
 

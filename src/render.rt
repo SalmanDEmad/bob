@@ -2446,6 +2446,24 @@ impl<'a> Ctx<'a> {
     /// directions turn with the triangle, there and back.
     #[inline(never)]
     fn material(&self, mat: usize, p: &V3, n: &V3, on: (usize, Real, Real), d: &V3, fp: Real, pix: Real) -> (Mat, V3) {
+        let (mut x, n) = self.plain(mat, p, n, on, d, fp, pix);
+        let at = self.mats.at(mat).rgb;
+        if at > 0 && on.0 < STRAND {
+            // Three colours of three bytes in a record.
+            let k = at.wrapping_sub(1).wrapping_add(self.bvh.attrs.at(on.0).edge);
+            let c = three(self.edges, k as usize)[0];
+            let of = |c: Real| {
+                let c = c.to_usize();
+                lin(v3(rl((c & 255).f64()), rl((c >> 8 & 255).f64()), rl((c >> 16 & 255).f64())).mul(rl(1.0 / 255.0)))
+            };
+            x.base = x.base.hadamard(crate::render::on(&[of(c.x), of(c.y), of(c.z)], on.1, on.2));
+        }
+        (x, n)
+    }
+
+    /// The same without the colours of the points of the part.
+    #[inline(never)]
+    fn plain(&self, mat: usize, p: &V3, n: &V3, on: (usize, Real, Real), d: &V3, fp: Real, pix: Real) -> (Mat, V3) {
         let (m, tex, mut uv) = (self.mats.at(mat), self.tex.at(mat), self.uv(mat, on, pix));
         if uv[0].z <= rl(0.0) && fp > pix * 2.0 {
             uv[0].z = rl(-1.0);
@@ -2495,7 +2513,7 @@ impl<'a> Ctx<'a> {
             let mut much = rl(-1.0);
             let mut k = 0;
             while k < 3 {
-                let nb = (*c.edges.at((at.edge as usize).times(3).plus(k)));
+                let nb = c.edges.get((at.edge as usize).times(3).plus(k)).copied().unwrap_or(V3::zero());
                 let dd = bs[k] * a2 / fmax(ls[k], rl(1e-30));
                 if dd < r && nb.len2() > rl(0.0) {
                     if much < rl(0.0) {
@@ -4253,6 +4271,26 @@ fn rest_records(mt: &mut Material, idx: &Vec<u32>, vs: &Vec<V3>, eb: u32, edges:
     at
 }
 
+/// Adds the colours of the points of `m`, a record for each of its `n` triangles, to `edges` if they still go with them.
+/// The records of the part start at `eb`, u32::MAX if it had none; gives where they do now.
+#[inline(never)]
+fn rgb_records(mt: &mut Material, n: usize, eb: u32, edges: &mut Vec<V3>) -> u32 {
+    let all = mt.rgb();
+    if all.is_empty() || all.len() != n.times(3) {
+        return eb;
+    }
+    let at = if eb == u32::MAX { (edges.len() / 3).u32() } else { eb };
+    mt.rgb = edges.len().minus(at as usize).plus(1).u32();
+    let one = |i: usize| all.get(i).map_or(rl(0.0), |c| rl(f64::from(u32::from_le_bytes([c[0], c[1], c[2], 0]))));
+    for i in 0..n {
+        edges.put(v3(one(i.times(3)), one(i.times(3).plus(1)), one(i.times(3).plus(2))));
+    }
+    while edges.len() % 3 > 0 {
+        edges.put(V3::zero());
+    }
+    at
+}
+
 /// Adds the UVs `uv` of a part with pictures to `edges`, after the records of its rounded edges, which
 /// start at `eb`, or after as many empty ones. Gives where those are. `tscale` says how many.
 #[inline(never)]
@@ -5130,6 +5168,7 @@ impl Made {
         if bent {
             eb = rest_records(&mut mt, &sh.idx, vs, eb, edges, &mut flat);
         }
+        eb = rgb_records(&mut mt, sh.idx.len() / 3, eb, edges);
         let from = tris.len();
         add_tris(&sh, mi, eb, tris, attrs, lo, hi);
         comb(&mut mt, plo, phi, eb);
@@ -5209,6 +5248,9 @@ fn shape(p: &Mesh, sc: &Scene, unit: Real) -> u64 {
     h = stirred(stirred(stirred(stirred(h, &m.color), &m.color2), &m.emissive), &m.fx);
     h = stirred(stirred(stirred(h, &m.edge), &m.sss_radius), &m.sss_color);
     tally(&mut h, V3::zero(), m.uv());
+    for c in m.rgb().iter() {
+        h = stir(h, u64::from(u32::from_le_bytes([c[0], c[1], c[2], 0])));
+    }
     if let Some(f) = m.fur() {
         let [a, b, c, d, e, g, i, j] = f.num;
         tally(&mut h, V3::zero(), &[v3(a, b, c), v3(d, e, g), v3(i, j, rl(0.0)), f.lie, f.color, f.tip]);

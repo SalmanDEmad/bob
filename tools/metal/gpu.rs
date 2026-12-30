@@ -205,10 +205,21 @@ pub(super) fn render(
     if ctx.mats.iter().any(|m| m.tscale < super::rl(-16_777_216.0)) {
         return Err("Metal supports up to 5.5 million triangles in a part with pictures on by UVs; use --cpu".to_owned());
     }
+    let root: Vec<u32> = (0..256).map(|i| {
+        let x = i as f32 / 255.0;
+        ((if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }).sqrt() * 1023.0 + 0.5) as u32
+    }).collect();
     let mut vertices = Vec::with_capacity(n * 3);
-    for t in &bvh.tris {
-        for p in [t.p0, t.p0.add(t.e1), t.p0.add(t.e2)] {
-            let v = xyz(p, 0.0);
+    for (t, a) in bvh.tris.iter().zip(&bvh.attrs) {
+        // The colours of the points are beside the corners, as roots of 10 bits. 0 is none, so black is 1.
+        let at = ctx.mats[a.mat as usize].rgb;
+        let c = if at > 0 { ctx.edges[(at - 1 + a.edge) as usize] } else { V3::zero() };
+        let color = |c: super::Real| {
+            let of = |k: u32| root[c.to_f32() as usize >> k & 255];
+            if at > 0 { f32::from_bits((of(0) | of(8) << 10 | of(16) << 20).max(1)) } else { 0.0 }
+        };
+        for (p, c) in [(t.p0, c.x), (t.p0.add(t.e1), c.y), (t.p0.add(t.e2), c.z)] {
+            let v = xyz(p, color(c));
             if !v.iter().all(|x| x.is_finite()) {
                 return Err("Metal requires finite single-precision coordinates".to_owned());
             }

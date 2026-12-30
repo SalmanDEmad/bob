@@ -7,8 +7,8 @@ inline float3 limit_energy(float3 v, float cap) {
 
 // eval_material() at p on triangle tri. A part that bind() bent has it as it was before the bend, so
 // that patterns and brushed grooves stay on it.
-inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 p, thread float3 &n,
-                       uint tri, float3 d, float fp, float pix) {
+inline Mat plain_at(const thread Scene &sc, const device RawMat &raw, float3 p, thread float3 &n,
+                    uint tri, float3 d, float fp, float pix) {
     uint rest = as_type<uint>(raw.sssRadius.w);
     Sheet sheet;
     sheet.at = sheet.u = sheet.v = 0.0f;
@@ -42,6 +42,25 @@ inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 
     Mat m = eval_material(raw, a + r1*uv.x + r2*uv.y, n, to * (from * d), fp, sc.info, sc.pixels, sheet);
     m.bt = transpose(from) * (transpose(to) * m.bt);
     n = transpose(from) * (transpose(to) * n);
+    return m;
+}
+
+inline float3 point_color(uint c) {
+    float3 x = float3(float(c & 1023u), float(c >> 10 & 1023u), float(c >> 20)) / 1023.0f;
+    return x * x;
+}
+
+// The same times the colours of the points, which are beside the corners if there are some.
+inline Mat material_at(const thread Scene &sc, const device RawMat &raw, float3 p, thread float3 &n,
+                       uint tri, float3 d, float fp, float pix) {
+    Mat m = plain_at(sc, raw, p, n, tri, d, fp, pix);
+    const device float4 *v = sc.vertices + 3u * tri;
+    if (tri < sc.cfg->counts.w && as_type<uint>(v[0].w) != 0u) {
+        float3 e1 = v[1].xyz - v[0].xyz, e2 = v[2].xyz - v[0].xyz, q = p - v[0].xyz, z = cross(e1, e2);
+        float2 uv = float2(dot(cross(q, e2), z), dot(cross(e1, q), z)) / max(dot(z, z), 1e-30f);
+        m.base *= point_color(as_type<uint>(v[0].w))*(1.0f - uv.x - uv.y) + point_color(as_type<uint>(v[1].w))*uv.x
+                + point_color(as_type<uint>(v[2].w))*uv.y;
+    }
     return m;
 }
 

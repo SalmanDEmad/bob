@@ -128,6 +128,17 @@ impl Mesh {
             b.soup(&mut out);
             self.mat.set(None, out);
         }
+        let (a, c) = (self.mat.rgb(), b.mat.rgb());
+        if a.len().max(c.len()) > 0 {
+            // One that has none is white.
+            let mut out = Vec::new();
+            for (m, x) in [(&*self, &a), (b, &c)] {
+                for i in 0..m.tri_mesh().1.len().times(3) {
+                    out.put(x.get(i).copied().unwrap_or([255; 3]));
+                }
+            }
+            self.mat.set_rgb(out);
+        }
     }
 }
 
@@ -212,6 +223,14 @@ impl<'a> Near<'a> {
         }
         j
     }
+}
+
+/// Which corner of a face the corner `i` of the triangles is that `tri_mesh` cuts it into.
+#[inline(never)]
+pub fn corner(m: &Mesh, f: &Vec<u32>, i: usize) -> usize {
+    // A fan: corners 0, k + 1 and k + 2.
+    let c = if i % 3 == 0 { 0 } else { (i / 3).plus(i % 3) };
+    if f.len() == 4 { c.plus(usize::from(quad_split(m, f) == 2)) & 3 } else { c }
 }
 
 /// Adds the triangles that face `f` of `m` is cut into, with their points and the UVs that `g` gives it of `vt`, to `out`.

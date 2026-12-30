@@ -45,6 +45,13 @@ class Gpu(unittest.TestCase):
         self.assertIn("world(physical=1, sun=(-0.5,-0.6,0.6))", text)
         self.match(text.replace("world(physical=1, sun=(-0.5,-0.6,0.6))", 'world(hdri="sky24.hdr")'), 40)
 
+    def test_colours_of_points(self):
+        # A coloured square, on UVs or not, bent or not, over the ground, which has none.
+        with TemporaryDirectory() as d:
+            for more, face in (("", "f 1 2 3 4"), (' | mat(texture="tile12.hdr", uv=true)', "f 1/1 2/2 3/3 4/4")):
+                (Path(d) / "a.obj").write_text("v -1 0 0 1 0 0\nv 1 0 0 0 1 0\nv 1 0 1.5 0 0 1\nv -1 0 1.5 1 1 1\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n" + face + "\n")
+                self.match('a = load("%s/a.obj")%s\nb = sphere(0.3, at=(0,-0.6,0.3)) | mat("clay")\ncamera((0,-4,1.5), (0,0,0.6), fov=36)\n' % (d, more), 34)
+
     def test_many_lights_and_glowing_triangles(self):
         lamps = "".join(f'light("point", at=({math.cos(i):.3f},{math.sin(i):.3f},1.5), power=2, size=0.05)\n' for i in range(100))
         self.match('ball = sphere(0.3, at=(0,0,0.3)) | mat("clay")\nlamp = sphere(0.1, segs=64, rings=64, at=(0,-0.5,0.9)) | mat(emissive="#ffd9a0", emission=8)\n'

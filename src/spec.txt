@@ -38,6 +38,7 @@ mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=,
  clearcoat_tex= replaces clearcoat with boxed linear luminance (0..1, not in GLB)
  texture="f.hdr"|"f.png"|"f.jpg" (its alpha cuts holes), rough_tex=, bump_tex=, tscale=tile m: photo maps boxed on in world space (tools/totex.py makes them); color= tints, emissive= lights the picture (signs, screens)
   A part with UVs (loaded, unwrap(), t=0) has them on by those, and in the GLB, also normal_tex= (OpenGL, bump= strength); tscale= or uv=false boxes them on. PNG and JPEG colour is sRGB, the rest linear
+  An OBJ with colours of its points (v x y z r g b: linear, 0..1) has them times color= in renders, not in exports
  round=m: edges shade as if rounded by m (render(round=) for all); by default a little, 0: sharp
  wear=0..1 smudges (presets are a little uneven and fabric is woven; wear=0: spotless); dirt=0..1 grime in crevices; aniso=0..1 brushed metal, brush=spun|sunburst grooves round|out from the vertical axis; rough_var=0..1 uneven gloss; edge=(r,g,b) metal grazing tint; plank=m wood boards m wide; vary=0..1 how much copies and alike pieces of a join differ (3 or more; 0: not)
  subsurface=0..1, sss_radius=m|(r,g,b), sss_color=: light scatters inside (wax; skin, ceramic and marble have it)

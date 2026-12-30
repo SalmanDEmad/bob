@@ -1513,22 +1513,22 @@ fn tell(o: &Opts, sc: &Scene, tag: &str, t_eval: Real, total: Real, [warns, log,
 }
 
 /// The first three numbers among the words of a line of a mesh file after the first, 0 for those it
-/// doesn't have, and how many it has.
+/// doesn't have, how many it has, and the next three, the colour of a point in an OBJ, 1 for those it doesn't have.
 #[inline(never)]
-fn line_point(line: &str) -> (V3, usize) {
-    let mut xs = [rl(0.0); 3];
+fn line_point(line: &str) -> (V3, usize, V3) {
+    let mut xs = [rl(0.0), rl(0.0), rl(0.0), rl(1.0), rl(1.0), rl(1.0)];
     let (mut n, mut i) = (0, 0);
     let mut t = word(line, &mut i);
     while !t.is_empty() {
         t = word(line, &mut i);
         if let Some(v) = parse_f64(t) {
-            if n < 3 {
+            if n < 6 {
                 xs[n] = rl(v);
             }
             n = n.plus(1);
         }
     }
-    (v3(xs[0], xs[1], xs[2]), n)
+    (v3(xs[0], xs[1], xs[2]), n, v3(xs[3], xs[4], xs[5]))
 }
 
 /// The corners in the `f` line of an OBJ file that has `n` vertices so far, or, with `k` 1, `n` UVs.
@@ -1661,7 +1661,7 @@ fn load_file(path: String) -> Result<Box<read::Loaded>, Fail> {
     for m in f.parts.iter_mut().map(|p| &mut p.1).chain(f.shades.iter_mut().map(|s| &mut s.1)) {
         crate::math::calm();
         if k > 1 {
-            finish(m, rl(0.0), &mut f.why);
+            finish(m, rl(0.0), &mut f.why, &mut None);
         }
     }
     free!(data);
@@ -1671,13 +1671,13 @@ fn load_file(path: String) -> Result<Box<read::Loaded>, Fail> {
 /// Joins the corners of `m` that are in one place, as those of a mesh that was read.
 #[inline(never)]
 pub fn close(m: &mut Mesh) {
-    finish(m, rl(0.0), &mut String::new());
+    finish(m, rl(0.0), &mut String::new(), &mut None);
 }
 
 /// Looks over a mesh that was read and joins its corners that are in one place. Adds to `why` what is
 /// wrong with it.
 #[inline(never)]
-fn finish(m: &mut Mesh, least: Real, why: &mut String) {
+fn finish(m: &mut Mesh, least: Real, why: &mut String, kept: &mut Option<Vec<u32>>) {
     let n = m.verts.len();
     if m.verts.iter().any(|v| !v.len2().is_finite()) {
         put!(*why, m!(": vertex coordinates must be finite numbers"));
@@ -1686,7 +1686,7 @@ fn finish(m: &mut Mesh, least: Real, why: &mut String) {
     }
     if why.is_empty() {
         let (lo, hi) = m.bbox();
-        weld(m, 1e-6 * fmax(least, hi.sub(lo).len()));
+        weld_into(m, 1e-6 * fmax(least, hi.sub(lo).len()), kept);
         if m.verts.len() < n {
             // The UVs go where the points are now.
             m.hold();
@@ -1701,6 +1701,8 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
     let mut cut = false;
     // Its UVs, as `More::uv` has them.
     let (mut on, mut vt, mut has): (Vec<V3>, Vec<V3>, bool) = (Vec::new(), Vec::new(), false);
+    // The colours of its points, if one has one, and then of the corners of its faces.
+    let (mut vc, mut dyed): (Vec<[u8; 3]>, bool) = (Vec::new(), false);
     if stl && data.len() >= 84 && (!data.starts_with(b"solid") || read::word(data, 80).saturating_mul(50).saturating_add(84) == data.len()) {
         cut = !read::stl(data, m);
     } else {
@@ -1725,11 +1727,14 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
                 continue;
             }
             if w == 0 || w == 3 {
-                let (p, n) = line_point(line);
+                let (p, n, c) = line_point(line);
                 if n == 3 || (n > 3 && !stl) {
                     let i = m.add_vert(p);
                     if stl {
                         f.put(i);
+                    } else {
+                        dyed = dyed || n >= 6;
+                        vc.put([c.x, c.y, c.z].map(|x| export::level(x, true)));
                     }
                 }
             } else if w == 4 {
@@ -1762,7 +1767,26 @@ fn load_mesh(data: &Vec<u8>, stl: bool, f: &mut read::Loaded, m: &mut Mesh) {
     if has {
         m.mat.set(None, on);
     }
-    finish(m, rl(1.0), why);
+    if !dyed {
+        finish(m, rl(1.0), why, &mut None);
+        return;
+    }
+    let mut cc = Vec::new();
+    for i in m.faces.iter().flatten() {
+        cc.put(vc.get(*i as usize).copied().unwrap_or([255; 3]));
+    }
+    let mut kept = Some(Vec::new());
+    finish(m, rl(1.0), why, &mut kept);
+    // Points of two colours in one place are joined, their corners stay.
+    let (kept, mut rgb, mut at) = (kept.unwrap_or_default(), Vec::new(), 0usize);
+    for f in &m.faces {
+        for i in 0..f.len().saturating_sub(2).times(3) {
+            let k = kept.get(at.plus(uv::corner(m, f, i))).map_or(u32::MAX, |k| *k);
+            rgb.put(cc.get(k as usize).copied().unwrap_or([255; 3]));
+        }
+        at = at.plus(f.len());
+    }
+    m.mat.set_rgb(rgb);
 }
 
 /// Evaluates the script, reading mesh files it asks for into `it.assets` and rerunning until
