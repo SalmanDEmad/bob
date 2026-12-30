@@ -49,6 +49,59 @@ pub struct Loaded {
     pub pics: Vec<String>,
     /// Whether some of its pictures are left out.
     pub lost: bool,
+    /// Those of a .hair file.
+    pub strands: Option<Arc<Strands>>,
+}
+
+/// Reads strands in the format of Cem Yuksel's hair files: a header of 128 bytes that starts with HAIR, the numbers of strands
+/// and of points and what there is, then for each strand how many pieces it has, and for each point its place, thickness,
+/// transparency, which is not used, and colour in linear light.
+pub fn hair(b: &[u8], f: &mut Loaded) {
+    let [n, points, what, pieces] = [4, 8, 12, 16].map(|i| word(b, i));
+    let has = |k: usize| what >> k & 1 > 0;
+    let long = if has(0) { n.saturating_mul(2) } else { 0 };
+    let size = [0, 12, 4, 4, 12].iter().enumerate().fold(0usize, |s, (k, x)| if has(k & 7) { s.plus(*x) } else { s });
+    if text_of(b, 0, 4) != "HAIR" || !has(1) || points.saturating_mul(size).saturating_add(long).saturating_add(128) > b.len() {
+        f.bad = true;
+        return;
+    }
+    let mut out = Strands::default();
+    let mut end = 0usize;
+    for i in 0..n {
+        calm();
+        end = end.saturating_add(if long > 0 { raw(b, i.wrapping_mul(2).wrapping_add(128), 2, false) } else { pieces }).saturating_add(1);
+        out.ends.put(end.min(points).u32());
+    }
+    // Where each kind starts.
+    let mut at = long.saturating_add(128);
+    let mut next = |k: usize, x: usize| {
+        let from = at;
+        if has(k) {
+            at = at.saturating_add(points.saturating_mul(x));
+        }
+        from
+    };
+    let (places, thick, _, color) = (next(1, 12), next(2, 4), next(3, 4), next(4, 12));
+    for i in 0..points {
+        calm();
+        let x = |from: usize, k: usize| number(b, i.wrapping_mul(k).wrapping_add(from), 6, false);
+        let three = |from: usize| {
+            let from = from.wrapping_add(i.wrapping_mul(12));
+            let x = |k: usize| number(b, from.wrapping_add(k), 6, false);
+            v3(x(0), x(4), x(8))
+        };
+        out.at.put(three(places));
+        if has(2) {
+            out.thick.put(x(thick, 4));
+        }
+        if has(4) {
+            out.color.put(three(color));
+        }
+        let p = three(places);
+        f.bad = f.bad || !(p.x + p.y + p.z).is_finite();
+    }
+    f.bad = f.bad || end != points || n == 0;
+    f.strands = Some(Arc::new(out));
 }
 
 /// Nothing: an index that is missing.

@@ -4184,7 +4184,17 @@ impl Interp {
                 m
             }
             /* fur hair */ 30 | 31 => {
-                fur(&mut m.mat, a);
+                let mut file = None;
+                if a.kw(w!("file")).is_some() {
+                    let line = self.line;
+                    if let Some(f) = loaded(a, &self.assets, &mut self.missing_assets, line)? {
+                        file = f.strands.clone();
+                        if file.is_none() {
+                            return Err(m!("fur: file= is a .hair file of strands").fail());
+                        }
+                    }
+                }
+                fur(&mut m.mat, a, file);
                 m
             }
             /* unwrap */ 32 => {
@@ -4497,7 +4507,7 @@ fn crease_of(x: Real) -> Real {
 
 /// Puts a coat on the part with the look `m`.
 #[inline(never)]
-fn fur(m: &mut Material, a: &Args) {
+fn fur(m: &mut Material, a: &Args, file: Option<Arc<Strands>>) {
     let lie = a.vec3(99, w!("lie"), vf(0.0, 0.0, -1.0)).norm();
     let color = a.col(99, w!("color"), V3::splat(rl(-1.0)));
     let mut c = Fur {
@@ -4507,6 +4517,9 @@ fn fur(m: &mut Material, a: &Args) {
         tip: a.col(99, w!("tip"), color),
         mid: V3::zero(),
         first: 0,
+        rough: a.num(99, w!("roughness"), rl(-1.0)),
+        own: 0,
+        file,
     };
     const NAMES: &[Word] = &[Word(pack("length")), Word(pack("density")), Word(pack("thick")), Word(pack("lift")), Word(pack("clump")), Word(pack("curl")), Word(pack("jitter")), Word(pack("export"))];
     let mut i = 0;
@@ -4520,6 +4533,9 @@ fn fur(m: &mut Material, a: &Args) {
     if c.num[7] == rl(1.0) {
         // export=true
         c.num[7] = rl(20000.0);
+    }
+    if c.file.is_some() {
+        c.num[7] = rl(0.0);
     }
     m.set_fur(c);
 }

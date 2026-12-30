@@ -54,7 +54,7 @@ struct Opts {
 }
 
 /// The formats that Bob reads, those that only load() has first, and writes.
-const READS: &str = "stl obj ply off 3mf glb gltf";
+const READS: &str = "stl obj ply off 3mf glb gltf hair";
 const PICTURES: &str = "y4m gif png";
 const WRITES: &str = "stl obj glb 3mf step stp ply off amf dae x3d wrl usda usdz svg";
 
@@ -1646,6 +1646,7 @@ fn load_file(path: String) -> Result<Box<read::Loaded>, Fail> {
         0 | 1 => load_mesh(&data, k == 0, f, &mut m),
         2 | 3 => read::ply(&data, f, &mut m),
         4 => read::mf3(&data, f),
+        7 => read::hair(&data, f),
         _ => load_gltf(&data, f),
     }
     // A file of one mesh has it by the name of the file.
@@ -1655,7 +1656,7 @@ fn load_file(path: String) -> Result<Box<read::Loaded>, Fail> {
         f.bad = f.bad || k > 1 && m.faces.is_empty();
         f.parts.put((st(b), m));
     }
-    if (f.bad || f.parts.is_empty()) && f.why.is_empty() {
+    if (f.bad || f.parts.is_empty() && f.strands.is_none()) && f.why.is_empty() {
         put!(f.why, m!(": the file is empty, broken or cut short"));
     }
     for m in f.parts.iter_mut().map(|p| &mut p.1).chain(f.shades.iter_mut().map(|s| &mut s.1)) {

@@ -47,6 +47,7 @@ mat(name, color=(r,g,b[,a]), metallic=, roughness=, transmission=, ior=, depth=,
 part | fur(length=m, density=1, thick=m, lift=0.5, clump=0.5, curl=0, jitter=0.4, lie=(0,0,-1), color=, tip=, export=0): hair, grass, carpet or plush on all of the part, after mat() and best last. fur() alone suits the size of the part; thick= is at the root
  lie= the way it lies, lift=0 flat..1 on end, clump= in locks, curl=, jitter= how uneven: 0..1. density=1 hides the skin (to 20). Without color= each strand has the colour of the skin under it (texture and shader too); tip= the colour at its end
  grass: fur(length=0.05, thick=0.0015, density=0.6, lift=0.9, jitter=0.7, tip=); carpet: lift=1, curl=0.5; plush: length=0.01, lift=0.8, clump=0.8. It follows bind() and rot(); render on the CPU
+ file="beard.hair": own strands instead, in the format of Cem Yuksel's hair files, each with its points, thickness (else thick=) and perhaps colour. They stand where the file says, so say it after move() and rot(). roughness= is that of the strands (hair 0.3)
  export=true: files get about 20000 of the strands too, thicker, as closed tubes (export=N: about N, 100000 for all parts); without it they have the bare part
 @scene
 light(kind, at=|[points], dir=|look=, color=, power=W, radius=, angle=deg, blend=, size=m|(w,h) area w across, h up) sun(dir, strength=); camera(at, look, fov=40, aperture=, focus=, ortho=false)

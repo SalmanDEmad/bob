@@ -168,8 +168,19 @@ pub struct More {
     pub fur: Option<Arc<Fur>>,
 }
 
+/// The strands of a file for fur(file=), one after another.
+#[derive(Drop, Debug, Default)]
+pub struct Strands {
+    /// The place after the last point of each.
+    pub ends: Vec<u32>,
+    pub at: Vec<V3>,
+    /// How thick they are at the points, and their colour there; empty: the file does not say.
+    pub thick: Vec<Real>,
+    pub color: Vec<V3>,
+}
+
 /// A coat of hair, grass or pile, as fur() was told of it. `render` makes the strands.
-#[derive(Clone, Copy, Debug)]
+#[derive(Drop, Clone, Debug)]
 pub struct Fur {
     /// length: of strands, 0: by the size of the part. density: 1 hides the skin; in a render, strands on a
     /// unit of area. thick: at the root, 0: by the length. From 0 to 1: lift, lying flat to standing;
@@ -183,6 +194,11 @@ pub struct Fur {
     /// In a render: the middle of the part at rest, and the record of its first triangle in `Ctx::edges`.
     pub mid: V3,
     pub first: u32,
+    /// The roughness of the strands, below 0: that of the part; and in a render the place of a material with it, 0: none.
+    pub rough: Real,
+    pub own: u32,
+    /// Strands of a file in place of those that fur() makes up.
+    pub file: Option<Arc<Strands>>,
 }
 
 impl Clone for Material {

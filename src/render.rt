@@ -4273,7 +4273,7 @@ fn uv_records(mt: &mut Material, uv: &Vec<V3>, eb: u32, edges: &mut Vec<V3>) -> 
 /// `first` is the record of its first triangle.
 fn comb(mt: &mut Material, lo: V3, hi: V3, first: u32) {
     if let Some(f) = mt.fur() {
-        let mut f = **f;
+        let mut f = (**f).clone();
         let size = hi.sub(lo).len();
         let [length, density, thick, ..] = &mut f.num;
         if *length <= rl(0.0) {
@@ -4366,7 +4366,7 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair) {
     for i in order(c, FUR) {
         let at = c.bvh.attrs.at(i);
         let mt = c.mats.at(at.mat as usize);
-        if let Some(f) = mt.fur() {
+        if let Some(f) = mt.fur().filter(|f| f.file.is_none()) {
             let [length, density, thick, lift, clump, curl, jitter, _] = f.num;
             let t = c.bvh.tris.at(i);
             let now = [t.p0, t.p0.add(t.e1), t.p0.add(t.e2)];
@@ -4463,7 +4463,7 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair) {
                         out.put(Section { p: p0.add(e), low: up.mul_far(r * -0.5), side: thin(end).cross_far(&up).mul_far(r), dark: thin(mad(base, tip, (x + y) * 0.5)), near, strand: count, root: j == 0 });
                     } else {
                         tris.put(Tri { p0, e1: e, e2: v3(at_x(x), at_x(y) - at_x(x), rl(0.0)) });
-                        attrs.put(TriAttr { n0: thin(way), n1: thin(end), n2: thin(mad(base, tip, x)), mat: at.mat, edge: pack(mad(base, tip, y)) });
+                        attrs.put(TriAttr { n0: thin(way), n1: thin(end), n2: thin(mad(base, tip, x)), mat: if f.own > 0 { f.own } else { at.mat }, edge: pack(mad(base, tip, y)) });
                     }
                     j = j.plus(1);
                     (p0, way, x) = (p0.add(e), end, y);
@@ -4471,8 +4471,62 @@ fn grow(c: &mut Ctx, cam: &Cam, threads: usize, much: Real, out: &mut Hair) {
             }
         }
     }
+    if !file {
+        combed(c, cam, &mut tris, &mut attrs);
+    }
     replace_by(&mut *c.hair, Bvh::new(tris, attrs));
     c.hair.build(0, true, threads);
+}
+
+/// Adds the strands that come from files (see `Fur::file`). They are fewer and wider where they are thinner than a
+/// fifth of a pixel.
+#[inline(never)]
+fn combed(c: &Ctx, cam: &Cam, tris: &mut Vec<Tri>, attrs: &mut Vec<TriAttr>) {
+    // The pieces of a part each have a material, all with its coat.
+    let mut done = u32::MAX;
+    for (i, mt) in c.mats.iter().enumerate() {
+        let Some(f) = mt.fur() else { continue };
+        let Some(s) = &f.file else { continue };
+        if f.first == done {
+            continue;
+        }
+        done = f.first;
+        let mat = if f.own > 0 { f.own } else { i.u32() };
+        let mut from = 0usize;
+        for (k, end) in s.ends.iter().enumerate() {
+            let (first, end) = (from, *end as usize);
+            from = end;
+            let mut dice_at = hash32(k.u32());
+            let last = dice(&mut dice_at);
+            let (Some(root), true) = (s.at.get(first), end > first.plus(1)) else { continue };
+            let thick = |j: usize| s.thick.get(j).copied().unwrap_or(f.num[2]);
+            let far = if cam.ortho { cam.ortho_h / cam.tan_half } else { root.sub(cam.pos).len() };
+            // Finer than in a coat, which hides more.
+            let some = clamp(thick(first) / (0.2 * c.pix * far), rl(1e-3), rl(1.0));
+            if last > some {
+                continue;
+            }
+            let r = 0.5 / some * if some < rl(1.0) { fmin(5.5 * (1.0 - last / some), rl(1.1)) } else { rl(1.0) };
+            let n = end.minus(first).minus(1);
+            let place = |j: usize| s.at.get(first.plus(j)).copied().unwrap_or(*root);
+            // The place, the way, the colour and the width at the point before.
+            let mut was = (*root, V3::zero(), V3::zero(), rl(0.0));
+            for j in 0..n.plus(1) {
+                calm();
+                let own = if f.color.x < rl(0.0) { mt.color } else { f.color };
+                let own = if f.tip.x < rl(0.0) { own } else { own.lerp(f.tip, rl(j.f64()) / n.f64()) };
+                let c = dark(s.color.get(first.plus(j)).copied().unwrap_or(own), rl(1.0));
+                // Between the ways of the pieces that meet there.
+                let way = place(j.plus(1).min(n)).sub(place(j.saturating_sub(1))).norm();
+                let now = (place(j), way, thin(c), thick(first.plus(j)) * r);
+                if j > 0 {
+                    tris.put(Tri { p0: was.0, e1: now.0.sub(was.0), e2: v3(was.3, now.3 - was.3, rl(0.0)) });
+                    attrs.put(TriAttr { n0: was.1, n1: way, n2: was.2, mat, edge: pack(c) });
+                }
+                was = now;
+            }
+        }
+    }
 }
 
 /// How many triangles the parts have.
@@ -4553,6 +4607,17 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
     // The ground, and flakes and drops, have the last ones.
     let plain = (V3::zero(), rl(1.0), AXES[0], AXES[2]);
     made.tex.truncate(made.own.len());
+    for k in 0..mats.len() {
+        // Strands with a gloss of their own get a material for it.
+        let Some(f) = mats.at(k).fur().filter(|f| f.rough >= rl(0.0)) else { continue };
+        let (mut f, mut own) = ((**f).clone(), mats.at(k).clone());
+        f.own = mats.len().u32();
+        own.roughness = clamp(f.rough, rl(0.02), rl(1.0));
+        own.more = None;
+        mats.at_mut(k).set_fur(f);
+        mats.put(own);
+        made.tex.put(*made.tex.at(k));
+    }
     made.tex.put(plain);
     made.tex.put(plain);
     if held.hi.x < held.lo.x {
@@ -5211,7 +5276,17 @@ fn shape(p: &Mesh, sc: &Scene, unit: Real) -> u64 {
     tally(&mut h, V3::zero(), m.uv());
     if let Some(f) = m.fur() {
         let [a, b, c, d, e, g, i, j] = f.num;
-        tally(&mut h, V3::zero(), &[v3(a, b, c), v3(d, e, g), v3(i, j, rl(0.0)), f.lie, f.color, f.tip]);
+        tally(&mut h, V3::zero(), &[v3(a, b, c), v3(d, e, g), v3(i, j, f.rough), f.lie, f.color, f.tip]);
+        if let Some(s) = &f.file {
+            tally(&mut h, V3::zero(), &s.at);
+            tally(&mut h, V3::zero(), &s.color);
+            for e in &s.ends {
+                h = stir(h, u64::from(*e));
+            }
+            for x in &s.thick {
+                h = stir(h, x.get().to_bits());
+            }
+        }
     }
     h & !1 | 2
 }

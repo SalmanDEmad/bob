@@ -207,6 +207,37 @@ arm = _arm | bind(pose(rig, upper=(0,90*%s,0), lower=(0,-40*%s,0)))
         self.assertLess(apart(seen, unseen), 10)
         self.assertGreater(apart(none, unseen), 30)
 
+    def test_strands_of_a_file(self):
+        # One strand from the top of the ball straight up, 7 points, and one beside it that is not black but red.
+        def hair(flags=2 | 4 | 16, cut=0):
+            points = [(x, 0, 0.1 + 0.02 * k) for x in (0, 0.05) for k in range(7)]
+            colour = [c for c in ((0.001, 0.001, 0.001), (0.9, 0.01, 0.01)) for _ in range(7)]
+            data = b"HAIR" + struct.pack("<4I5f", 2, 14, flags, 6, 0.01, 0, 1, 1, 1) + bytes(88)
+            data += b"".join(struct.pack("<3f", *p) for p in points) + struct.pack("<14f", *[0.01] * 14)
+            data += b"".join(struct.pack("<3f", *c) for c in colour)
+            return data[:len(data) - cut]
+
+        def shot(data, more=""):
+            with TemporaryDirectory() as d:
+                (Path(d) / "own.hair").write_bytes(data)
+                (Path(d) / "a.pipe").write_text(LOOK + EVEN + BALL + ' | fur(file="own.hair"%s)\ncamera((0,-1,0.16), (0,0,0.16), fov=12)\n' % more)
+                r = subprocess.run([BOB, "eval", "-q", "--render", "a.png", "a.pipe"], cwd=d, text=True, capture_output=True, timeout=120)
+                return unpack((Path(d) / "a.png").read_bytes()) if r.returncode == 0 else r.stdout + r.stderr
+
+        a = shot(hair())
+        self.assertIsInstance(a, list, a)
+        row = a[SIZE * 20:SIZE * 21]
+        dark = [x for x, p in enumerate(row) if max(p) < 60]
+        red = [x for x, p in enumerate(row) if p[0] > 2 * p[1]]
+        self.assertAlmostEqual(sum(dark) / len(dark), SIZE / 2, delta=1.5)
+        # The picture is 0.21 wide: 0.05 is 17 pixels, and 0.01 is 3.4.
+        self.assertAlmostEqual(sum(red) / len(red) - sum(dark) / len(dark), 17, delta=2)
+        self.assertTrue(2 <= len(dark) <= 5, dark)
+        # Between and beside them is only the sky.
+        self.assertGreater(min(min(p) for p in row[:SIZE // 2 - 6]), 150)
+        for data in (hair(cut=1), b"", b"HAIR", hair().replace(b"HAIR", b"WOOL")):
+            self.assertIn("broken or cut short", shot(data))
+
     def test_wrong_values_are_told(self):
         for args, told in (("length=-1", "'length' must be 0 to"), ("density=50", "'density' must be 0 to 20"), ("lift=2", "'lift' must be 0 to 1"),
                            ("curl=-0.1", "'curl' must be 0 to 1"), ('clump="a"', "'clump' must be a number"), ('color="nocolor"', "'color' must be"),
