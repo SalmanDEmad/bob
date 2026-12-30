@@ -133,10 +133,57 @@ inline bool surface(const thread Scene &sc, float3 o, float3 d, float maxT, thre
     return true;
 }
 
-// What of the light along d passes triangle tri, `distance` from where the ray began.
-inline float3 passes(const thread Scene &sc, uint tri, float3 d, float distance) {
+// How the pictures lie at p on triangle tri (Ctx::uv in render.rt). Gives where p was before bind() bent the part, and
+// then in r1 and r2 the sides of the triangle there.
+inline float3 laid(const thread Scene &sc, const device RawMat &raw, float3 p, uint tri, float pix,
+                   thread Sheet &sheet, thread float3 &r1, thread float3 &r2) {
+    uint rest = as_type<uint>(raw.sssRadius.w);
+    sheet.at = sheet.u = sheet.v = 0.0f;
+    if (rest == 0u && raw.pattern.w >= 0.0f) return p;
+    const device float4 *v = sc.vertices + 3u * tri;
+    const device float4 *first = sc.edges + 3u * as_type<uint>(sc.attrs[tri].n1.w), *r = first + rest;
+    float3 e1 = v[1].xyz - v[0].xyz, e2 = v[2].xyz - v[0].xyz, q = p - v[0].xyz;
+    float3 z = cross(e1, e2);
+    float area = max(dot(z, z), 1e-30f);
+    float2 uv = float2(dot(cross(q, e2), z), dot(cross(e1, q), z)) / area;
+    if (raw.pattern.w < 0.0f) {
+        // Pictures on by UVs: Ctx::uv in render.rt.
+        const device float4 *t = first + uint(-raw.pattern.w);
+        float3 at = t[0].xyz, s1 = t[1].xyz - at, s2 = t[2].xyz - at;
+        if (at.z * t[1].z * t[2].z > 0.0f) {
+            float turn = s1.x*s2.y - s2.x*s1.y;
+            float3 u = e1*s2.y - e2*s1.y, v = e2*s1.x - e1*s2.x;
+            sheet.at = at + s1*uv.x + s2*uv.y;
+            sheet.at.z = max(pix * abs(turn) / max(min(length(u), length(v)), 1e-30f), 1e-9f);
+            // Where all of a triangle has one colour, turn is 0; match CPU V3::norm().
+            sheet.u = unit_or_z(turn < 0.0f ? -u : u);
+            sheet.v = unit_or_z(turn < 0.0f ? -v : v);
+        }
+    }
+    if (rest == 0u) return p;
+    float3 a = r[0].xyz;
+    r1 = r[1].xyz - a;
+    r2 = r[2].xyz - a;
+    return a + r1*uv.x + r2*uv.y;
+}
+
+// How much of the material is there at p on triangle tri: Ctx::there in render.rt.
+inline float there(const thread Scene &sc, const device RawMat &raw, float3 p, uint tri) {
+    float alpha = saturate(raw.color.w);
+    uint hole = raw.images.x >> 16, cut = raw.images.y >> 16;
+    if (hole == 0u) return alpha;
+    Sheet sheet;
+    float3 r1, r2, q = laid(sc, raw, p, tri, 0.0f, sheet, r1, r2);
+    float3 ng = as_type<uint>(raw.sssRadius.w) == 0u ? geometric_normal(sc, tri) : unit(cross(r1, r2));
+    alpha *= sheet.at.z > 0.0f ? mat_sheet(sc.info[hole-1u], sc.pixels, sheet, float3(0.0f)).x
+                               : mat_photo(sc.info[hole-1u], sc.pixels, q, float3(0.0f), ng, raw.pattern.w < 0.0f ? 1.0f : max(raw.pattern.w, 1e-3f)).x;
+    return cut == 0u ? alpha : alpha < float(cut) / 65535.0f ? 0.0f : 1.0f;
+}
+
+// What of the light from o along d passes triangle tri, `distance` from there.
+inline float3 passes(const thread Scene &sc, uint tri, float3 o, float3 d, float distance) {
     const device RawMat &m = sc.materials[as_type<uint>(sc.attrs[tri].n0.w)];
-    float alpha = saturate(m.color.w);
+    float alpha = there(sc, m, o + d*distance, tri);
     float tm = alpha * saturate(m.pbr.z) * (1.0f - saturate(m.pbr.x));
     if (alpha >= 1.0f && tm <= 0.0f) return 0.0f;
     float c = dot(geometric_normal(sc, tri), d);
@@ -177,7 +224,7 @@ inline float3 visibility(const thread Scene &sc, float3 o, float3 d, float maxT)
         auto h = isect.intersect(ray(o, d, lo, maxT), sc.geometry);
         if (h.type == intersection_type::none) return PAST_FUR(tr);
         if (opaque) return 0.0f;
-        tr *= passes(sc, h.primitive_id, d, h.distance);
+        tr *= passes(sc, h.primitive_id, o, d, h.distance);
         if (max3(tr) < 1e-3f) return 0.0f;
         lo = as_type<float>(as_type<uint>(h.distance) + 1u); // next positive float
     }

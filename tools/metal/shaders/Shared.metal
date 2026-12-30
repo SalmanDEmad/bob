@@ -20,7 +20,8 @@ struct RawMat {
     float4 sssColor;    // w bitcast: 1-based clearcoat picture, and normal map times 65536 (0 = none)
     float4 grain;       // xyz direction the piece runs in, w finish (0 or 1 = none, 2 solid, 3 cloth)
     float4 thin;        // xyz its thinnest way across, w lumps of the finish to a unit of length
-    uint4 images;       // xyz 1-based colour, roughness, bump (0 = none), w brush
+    uint4 images;       // xyz 1-based colour, roughness, bump (0 = none), w brush. In the upper bits of x the picture of holes, of y
+                        // below how much of 65535 one is, of z the picture of the light it gives and whether it is a loaded model's
 };
 
 struct Mat {
@@ -74,7 +75,7 @@ struct Config {
     World world;
 };
 
-struct ImageInfo { uint width, height, offset, length; }; // length with its smaller copies, which follow it, and bits for mat_at()
+struct ImageInfo { uint width /* and in the upper 4 bits how it goes on past its sides */, height, offset, length; }; // length with its smaller copies, which follow it, and bits for mat_at()
 struct Emitter { uint tri; float cdf; float lum; float pad; };
 // squares accumulates the squared lengths of the colour, albedo and normal. The guide w lanes hold
 // the RNG state between batches, then the inverse hit count and hit count respectively. That of the

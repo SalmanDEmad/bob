@@ -133,7 +133,8 @@ fn f4(x: Real, y: Real, z: Real, w: Real) -> F4 {
     [x.to_f32(), y.to_f32(), z.to_f32(), w.to_f32()]
 }
 
-fn material(m: &Material, tex: Place) -> RawMat {
+/// `hole` is 1 + the place of the picture that says how much of it is there, 0 for none.
+fn material(m: &Material, tex: Place, hole: usize) -> RawMat {
     RawMat {
         fields: [
             xyz(m.color, m.alpha.to_f32()),
@@ -150,7 +151,12 @@ fn material(m: &Material, tex: Place) -> RawMat {
             xyz(tex.2, m.fin as f32),
             xyz(tex.3, m.fin_k.to_f32()),
         ],
-        images: [m.ti[0] as u32, m.ti[1] as u32, m.ti[2] as u32, m.brush as u32],
+        images: [
+            m.ti[0] as u32 | (hole as u32) << 16,
+            m.ti[1] as u32 | if hole > 0 && m.cut <= super::rl(1.0) { (m.cut.to_f32() * 65535.0).max(1.0) as u32 } else { 0 } << 16,
+            m.ti[2] as u32 | (m.ti[5] as u32) << 8 | u32::from(m.gl > 0) << 16,
+            m.brush as u32,
+        ],
     }
 }
 
@@ -221,7 +227,9 @@ pub(super) fn render(
         .map(|a| [xyz(a.n0, f32::from_bits(a.mat)), xyz(a.n1, f32::from_bits(a.edge)), xyz(a.n2, 0.0)])
         .collect();
     let edges: Vec<_> = ctx.edges.iter().map(|&v| xyz(v, 0.0)).collect();
-    let materials: Vec<_> = ctx.mats.iter().zip(ctx.tex).map(|(m, &t)| material(m, t)).collect();
+    // If a picture has holes, there is for each, after all, how much of it is there, or itself if it has none.
+    let half = if ctx.imgs.iter().any(|m| m.cut > 0) { ctx.imgs.len() / 2 } else { ctx.imgs.len() };
+    let materials: Vec<_> = ctx.mats.iter().zip(ctx.tex).map(|(m, &t)| material(m, t, if m.cut > super::rl(0.0) { m.ti[0] as usize + half } else { 0 })).collect();
     let lights: Vec<_> = ctx.lights.iter().map(light).collect();
     let emitters: Vec<_> = ctx
         .emit_tri
@@ -234,24 +242,29 @@ pub(super) fn render(
     // mat_at() reads them; the top bits of the length say which kind it is.
     let mut images = Vec::new();
     let mut hdri = [0; 4];
-    let sky = |i: usize| i + 1 == ctx.imgs.len() && !ctx.env.img.is_none();
+    let sky = |i: usize| i + 1 == half && !ctx.env.img.is_none();
     let small = |i: usize| ctx.imgs[i].tones == 256 && !sky(i);
-    let grey: Vec<bool> = ctx.imgs.iter().enumerate().map(|(i, m)| small(i) && m.raw.iter().all(|c| (c ^ c >> 8) & 0xffff == 0)).collect();
+    let again = |i: usize| i >= half && std::sync::Arc::ptr_eq(&ctx.imgs[i], &ctx.imgs[i - half]);
+    let grey: Vec<bool> = ctx.imgs.iter().enumerate().map(|(i, m)| small(i) && !again(i) && m.raw.iter().all(|c| (c ^ c >> 8) & 0xffff == 0)).collect();
     let size = |i: usize| {
         let (n, all) = (ctx.imgs[i].raw.len(), ctx.imgs[i].len());
         if grey[i] { n.div_ceil(4) + (all - n).div_ceil(2) } else if small(i) { all } else { 4 * if sky(i) { ctx.env.cdf.len() } else { all } }
     };
     // Offsets count words, or for pictures with floats four of them.
-    let mut pixels: Vec<u32> = Vec::with_capacity((0..ctx.imgs.len()).map(|i| size(i).next_multiple_of(4)).sum());
+    let mut pixels: Vec<u32> = Vec::with_capacity((0..ctx.imgs.len()).filter(|&i| !again(i)).map(|i| size(i).next_multiple_of(4)).sum());
     for (i, img) in ctx.imgs.iter().enumerate() {
+        if again(i) {
+            images.push(images[i - half]);
+            continue;
+        }
         // Pictures on by UVs have smaller copies behind them, and so has the sky then, which needs none.
         let n = if sky(i) { ctx.env.cdf.len() } else { img.len() };
         let start = if small(i) { pixels.len() } else { pixels.len() / 4 };
-        if start + n > u32::MAX as usize || small(i) && n >= 1 << 29 {
+        if start + n > u32::MAX as usize || small(i) && n >= 1 << 29 || img.w >= 1 << 28 {
             return Err("Metal texture index exceeds 32 bits".to_owned());
         }
         let kind = u32::from(small(i)) << 31 | u32::from(grey[i]) << 30 | u32::from(small(i) && img.px[128][0] < 0.4) << 29;
-        let info = [img.w as u32, img.h as u32, start as u32, n as u32 | kind];
+        let info = [img.w as u32 | (img.wrap as u32 & 15) << 28, img.h as u32, start as u32, n as u32 | kind];
         images.push(info);
         if sky(i) {
             hdri = info;

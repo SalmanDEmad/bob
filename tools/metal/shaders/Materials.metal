@@ -280,6 +280,7 @@ inline float3 mat_texel(ImageInfo im, float2 uv, const device float4 *pixels) {
 
 inline float3 mat_photo(ImageInfo im, const device float4 *pixels, float3 p,
                         float3 offset, float3 n, float scale) {
+    im.width &= 0xfffffffu;
     if (!im.width || !im.height) return float3(0.0f);
     p = p / scale + offset / float(im.width);
     float3 weight = n*n;
@@ -311,11 +312,20 @@ inline float3 mat_around(ImageInfo im, const device float4 *pixels, uint3 copy, 
 
 inline uint3 mat_smaller(uint3 copy) { return uint3(copy.x + copy.y*copy.z, max(copy.y/2u, 1u), max(copy.z/2u, 1u)); }
 
+// once() in uv.rt: where the place x is in a picture that does not just come again and again.
+inline float mat_once(float x, uint how, float n) {
+    float y = how > 1u ? 1.0f - abs(1.0f - (x - floor(x * 0.5f) * 2.0f)) : x;
+    return how == 0u ? x : clamp(y, 0.5f / n, 1.0f - 0.5f / n);
+}
+
 // sheet() in uv.rt: between the two copies whose texels are about as big as what the ray covers.
 inline float3 mat_sheet(ImageInfo im, const device float4 *pixels, thread const Sheet &sheet, float3 offset) {
+    uint how = im.width >> 28;
+    im.width &= 0xfffffffu;
     if (!im.width || !im.height || !mat_length(im)) return float3(0.0f);
     float2 uv = sheet.at.xy + float2(dot(offset, sheet.u) / float(im.width), dot(offset, sheet.v) / float(im.height));
     if (!isfinite(uv.x) || !isfinite(uv.y)) return float3(0.0f);
+    if (how) uv = float2(mat_once(uv.x, how & 3u, float(im.width)), mat_once(uv.y, how >> 2, float(im.height)));
     float n = sheet.at.z * float(max(im.width, im.height));
     uint3 copy = uint3(0u, im.width, im.height);
     for (; n >= 2.0f && copy.x < mat_length(im); n *= 0.5f) copy = mat_smaller(copy);
@@ -490,24 +500,30 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
     bool laid = sheet.at.z > 0.0f;
 #define LOOK(i, offset) (laid ? mat_sheet(info[(i)-1u], pixels, sheet, offset) : mat_photo(info[(i)-1u], pixels, pw, offset, n, tile))
     uint more = as_type<uint>(m.sssColor.w), coat = more & 0xffffu, tilt = more >> 16;
-    if (m.images.x > 0) {
-        float3 c = LOOK(m.images.x, float3(0.0f));
+    // Those of a loaded model: roughness and metal are the green and the blue of one, and the light it gives has its own.
+    uint color = m.images.x & 0xffffu, gloss_map = m.images.y & 0xffffu, height = m.images.z & 255u, glow = m.images.z >> 8 & 255u;
+    bool model = m.images.z >> 16 != 0u;
+    if (color > 0u) {
+        float3 c = LOOK(color, float3(0.0f));
         out.base = c * m.color.xyz;
-        out.emit *= c;
+        if (!model) out.emit *= c;
     }
-    if (m.images.y > 0) {
-        out.rough = lum(LOOK(m.images.y, float3(0.0f)));
+    if (gloss_map > 0u) {
+        float3 c = LOOK(gloss_map, float3(0.0f));
+        out.rough = model ? c.y * m.pbr.y : lum(c);
+        if (model) out.metallic *= c.z;
     }
+    if (glow > 0u) out.emit *= LOOK(glow, float3(0.0f));
     out.clearcoat = saturate(coat > 0u ? lum(LOOK(coat, float3(0.0f))) : m.finish.x);
-    if (tilt > 0u || (m.images.z > 0 && bump != 0.0f)) {
+    if (tilt > 0u || (height > 0u && bump != 0.0f)) {
         float3 t = sheet.u, b = sheet.v;
         if (!laid) onb(n, t, b);
         // Slopes along the tangents: of a normal map (OpenGL style, v up), or of the heights.
-        float3 c = LOOK(tilt > 0u ? tilt : m.images.z, float3(0.0f));
+        float3 c = LOOK(tilt > 0u ? tilt : height, float3(0.0f));
         if (tilt > 0u) {
             n = unit(n - (t*(0.5f - c.x) + b*(0.5f - c.y)) * ((bump > 0.0f ? bump : 1.0f) / max(c.z - 0.5f, 1e-3f)));
         } else {
-            float h = lum(c), dx = lum(LOOK(m.images.z, t)) - h, dy = lum(LOOK(m.images.z, b)) - h;
+            float h = lum(c), dx = lum(LOOK(height, t)) - h, dy = lum(LOOK(height, b)) - h;
             n = unit(n - (t*dx + b*dy)*bump);
         }
     }

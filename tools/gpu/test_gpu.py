@@ -15,6 +15,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "bench"))
 from test_fur import unpack  # noqa: E402
+import test_textures  # noqa: E402
 import build  # noqa: E402
 
 BOB = Path(os.environ.get("BOB", HERE.parents[1] / "target/bob-gpu")).resolve()
@@ -44,6 +45,31 @@ class Gpu(unittest.TestCase):
         text = (HERE / "scenes/flag.pipe").read_text()
         self.assertIn("world(physical=1, sun=(-0.5,-0.6,0.6))", text)
         self.match(text.replace("world(physical=1, sun=(-0.5,-0.6,0.6))", 'world(hdri="sky24.hdr")'), 40)
+
+    def match_files(self, files, script, least):
+        with TemporaryDirectory() as d:
+            for name, data in files.items():
+                (Path(d) / name).write_bytes(data)
+                script = script.replace(f'"{name}"', f'"{d}/{name}"')
+            self.match(script + 'light("sun", dir=(0.3,0.6,-1), power=3)\ncamera((0.4,-3,1.6), (0,0,0.3), fov=36)\n', least)
+
+    def test_holes(self):
+        ring = test_textures.png(32, 32, lambda x, y: (200, 40 + 5 * x, 5 * y, 255 * (6 < math.hypot(x - 16, y - 16) < 14)))
+        haze = test_textures.png(32, 32, lambda x, y: (40, 200, 60, 8 * x))
+        look = 'a = plane(1.6,1.6,t=0) | rot(80,0,0) | move(0,0,0.8) | mat("a", texture="ring.png"%s)\nb = box(3,3,0.02) | mat("clay")\nc = sphere(0.3, at=(0,0.5,0.3)) | mat("red_plastic")\n'
+        for more in ("", ", tscale=0.4", ", emissive=(1,1,1), emission=2"):
+            with self.subTest(more):
+                self.match_files({"ring.png": ring}, look % more, 32)
+        self.match_files({"ring.png": haze}, look % "", 32)
+
+    def test_pictures_of_a_loaded_model(self):
+        m = test_textures.Model()
+        rough = test_textures.png(8, 8, lambda x, y: (9, 40 + x * 20, 255 * (y > 3)), kind=2)
+        glow = test_textures.png(8, 8, lambda x, y: (0, 255 * (x > 5), 0), kind=2)
+        wide = tuple((u * 3, v * 2) for u, v in test_textures.UV)
+        m.square({"pbrMetallicRoughness": {"baseColorTexture": m.picture(test_textures.QUAD, wrapS=33648, wrapT=33071), "metallicRoughnessTexture": m.picture(rough), "metallicFactor": 0.75},
+                  "emissiveTexture": m.picture(glow), "emissiveFactor": [1, 1, 1]}, uvs=(wide,))
+        self.match_files({"m.glb": m.glb()}, 'a = load("m.glb")\n', 32)
 
     def test_many_lights_and_glowing_triangles(self):
         lamps = "".join(f'light("point", at=({math.cos(i):.3f},{math.sin(i):.3f},1.5), power=2, size=0.05)\n' for i in range(100))
