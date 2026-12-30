@@ -934,11 +934,18 @@ fn hear(it: &mut Interp, mix: &mut sound::Mix, src: &str, o: &Opts, n: usize, fp
     while f < n && (f == 0 || mix.sounds.iter().any(|s| s.timed)) {
         calm();
         eval_loaded(it, src, o, rl(f.f64()), n, fps).map_err(|e| words!(w!("frame "), f, w!(": "), e))?;
-        let now = &mut it.scene.sounds;
+        let sc = &mut it.scene;
+        let now = &mut sc.sounds;
+        for s in now.iter_mut() {
+            if s.at.is_some() && !sc.camera.set {
+                return Err(m!("sound: at= is heard from the camera: the script needs camera(at, look)").fail());
+            }
+            s.place(&sc.camera, export::unit_mm(&sc.units) * 0.001);
+        }
         if f == 0 {
             std::mem::swap(now, &mut mix.sounds);
         } else if now.len() != mix.sounds.len() || !now.iter().zip(mix.sounds.iter()).all(|(a, b)| a.same(b)) {
-            return Err(words!(w!("frame "), f, m!(": only gain= and pan= of a sound() may follow the time; start= says when it is heard, and every frame has the same sounds")));
+            return Err(words!(w!("frame "), f, m!(": only gain=, pan= and at= of a sound() may follow the time; start= says when it is heard, and every frame has the same sounds")));
         } else {
             for (s, x) in mix.sounds.iter_mut().zip(now.iter()) {
                 s.keys.put(*x.keys.at(0));

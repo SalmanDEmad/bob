@@ -73,9 +73,10 @@ drop(parts, speed=(x,y,z) in m/s, spin=(rx,ry,rz) per s, bounce=0.2, friction=0.
  parts: names, variables or a list; "brick" is all copies of inst(part,name="brick",at=[...]). A line for each kind; or ball = sphere(1) | drop()
  the ground is at 0 or, if that is lower, under all parts or at floor=z. A bowl that stands holds things, one that falls is closed on top
 f.png writes f_0000.png f_0001.png ...; f.gif loops; f.y4m raw video, f.wav its sound (ffmpeg -i f.y4m -i f.wav f.mp4)
-sound("f.wav",start=0|[s,...],gain=0,fade=s|(in,out),end=,from=0,to=,peak=,pan=0,loop=false,name=,under=,duck=6): a layer of --render f.wav, 48 kHz stereo; that alone draws nothing and is done at once
+sound("f.wav",start=0|[s,...],gain=0,fade=s|(in,out),end=,from=0,to=,peak=,pan=0,at=(x,y,z),near=1,loop=false,name=,under=,duck=6): a layer of --render f.wav, 48 kHz stereo; that alone draws nothing and is done at once
  start, end: seconds of the film, 38/fps is frame 38; from, to: seconds of the file. gain in dB and pan (-1 left..1 right) may follow t; peak=-6 makes its loudest point that, whatever the file has
  loop=true goes on to end or the film's end, its ends blended over 1 s (loop=0.1: over that); under="voice": duck dB lower while sounds with name="voice" are heard; sound(gain=-3), no file: all of them
+ at: where it is in the scene (may follow t), heard from the camera: at each ear at its own time, loudness and tone, no echo; as loud as the file up to near= away, half as loud at twice that; near=0: only the direction counts
 --out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still. STL, OBJ, 3MF have frame 0
 each frame is a full render: try --fast, or --preview --frames 4, first
 Example:

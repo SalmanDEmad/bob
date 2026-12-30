@@ -26,12 +26,29 @@ pub struct Sound {
     /// end= in the film, from= and to= in the file, the fades, loop=, peak= and duck=. Below 0 (peak: above 99) is not given.
     pub num: [Real; 8],
     /// The volume at the left and at the right, as factors: in the first frame, and then in the next ones if it is `timed`.
-    pub keys: Vec<[Real; 2]>,
+    /// Then for one that is somewhere: how far to the right that is, -1 to 1, and how much of the high tones the air takes.
+    pub keys: Vec<[Real; 4]>,
+    /// at= and near=.
+    pub at: Option<V3>,
+    pub near: Real,
     /// Whether anything of it may differ from frame to frame.
     pub timed: bool,
 }
 
 impl Sound {
+    /// Changes the volumes of this frame to what `cam` hears. A unit of the scene has so many `metres`.
+    #[inline(never)]
+    pub fn place(&mut self, cam: &crate::lang::Camera, metres: Real) {
+        let Some(at) = self.at else { return };
+        let way = at.sub(cam.pos);
+        let far = way.len();
+        let side = way.dot(cam.target.sub(cam.pos).cross(cam.up).norm()) / fmax(far, rl(1e-9));
+        let loud = if self.near > rl(0.0) { fmin(self.near / fmax(far, rl(1e-9)), rl(1.0)) } else { rl(1.0) };
+        let k = self.keys.at_mut(0);
+        // The head is in the way of the ear that is turned away.
+        *k = [k[0] * loud * factor(side * -3.2), k[1] * loud * factor(side * 3.2), side, 1.0 - 40.0 / (far * metres + 40.0)];
+    }
+
     /// Whether it is the same as `o` in another frame, but for the volume.
     #[inline(never)]
     pub fn same(&self, o: &Sound) -> bool {
@@ -162,6 +179,9 @@ pub struct Clip {
     /// loop overlap: there both together are as loud as one.
     up: [(usize, usize); 2],
     down: [(usize, usize); 2],
+    /// Whether it is somewhere, and then its last samples, each also without its high tones.
+    pub space: bool,
+    past: Vec<[Real; 2]>,
     /// The factor that peak= asks for.
     pub gain: Real,
     /// A piece of the file, and where it starts there.
@@ -213,6 +233,8 @@ pub fn lay(out: &mut Vec<Clip>, k: usize, s: &Sound, w: Wav, end: usize) -> Resu
                     skip,
                     up: [rise, (at, if n > 0 { blend } else { 0 })],
                     down: [(e, soft(fade_out, cut)), (last, if again { blend } else { 0 })],
+                    space: s.at.is_some(),
+                    past: Vec::new(),
                     gain: rl(1.0),
                     buf: Vec::new(),
                     at: 0,
@@ -231,6 +253,9 @@ pub fn lay(out: &mut Vec<Clip>, k: usize, s: &Sound, w: Wav, end: usize) -> Resu
     }
     Ok(())
 }
+
+/// The samples that the way round the head takes at most.
+const ROUND: usize = 24;
 
 /// Samples to each side that a sample between them is made of.
 const SIDE: usize = 12;
@@ -317,7 +342,7 @@ impl Clip {
     /// Adds what is heard of it in block `k` to `out`, with the volumes `g` at the start and at the end of the block. Gives
     /// how much sound that was. `raw` is room for the samples of the file.
     #[inline(never)]
-    fn mix(&self, k: usize, all: &Vec<Sieve>, g: [[Real; 2]; 2], raw: &mut Vec<[Real; 2]>, out: &mut Vec<[Real; 2]>) -> Real {
+    fn mix(&mut self, k: usize, all: &Vec<Sieve>, g: [[Real; 4]; 2], raw: &mut Vec<[Real; 2]>, out: &mut Vec<[Real; 2]>) -> Real {
         let (lo, hi) = self.span(k);
         let mut sum = rl(0.0);
         let Some(sieve) = all.iter().find(|s| s.rate == self.wav.rate) else { return sum };
@@ -336,10 +361,17 @@ impl Clip {
         // Whether it is as loud all through the block.
         let flat = self.up.iter().all(|u| lo >= u.0.plus(u.1)) && self.down.iter().all(|d| hi.plus(d.1) <= d.0);
         let from = k.times(BLOCK);
-        let [a, b] = g.map(|g| [g[0] * self.gain, g[1] * self.gain]);
+        let gain = self.gain;
+        let [a, b] = g.map(|g| [g[0] * gain, g[1] * gain]);
         let d = [(b[0] - a[0]) / BLOCK.f64(), (b[1] - a[1]) / BLOCK.f64()];
         let j = rl(lo.minus(from).f64());
         let mut v = [a[0] + d[0] * j, a[1] + d[1] * j];
+        // What it goes by where it is, and how that changes.
+        let [mut side, mut air] = [g[0][2], g[0][3]];
+        let [turn, wind] = [(g[1][2] - side) / BLOCK.f64(), (g[1][3] - air) / BLOCK.f64()];
+        while self.space && self.past.len() < ROUND.plus(2) {
+            self.past.put([rl(0.0); 2]);
+        }
         let mut i = lo;
         while i < hi {
             calm();
@@ -363,12 +395,40 @@ impl Clip {
                 let [c, d] = self.down;
                 e = ramp(i, a.0, a.1) * ramp(i, b.0, b.1).sqrt() * ramp(c.0.saturating_sub(i), 0, c.1) * ramp(d.0.saturating_sub(i), 0, d.1).sqrt();
             }
+            if self.space {
+                let m = (x[0] + x[1]) * 0.5;
+                // Down by half at 2200 Hz.
+                let soft = self.past.last().map_or(rl(0.0), |p| p[1]);
+                self.past.push([m, soft + (m - soft) * 0.25]);
+                let mut c = 0;
+                while c < 2 {
+                    // 1 if that ear is turned to it, -1 if it is turned away: then it hears later, and duller.
+                    let to = if c == 0 { -side } else { side };
+                    let late = (1.0 - to) * (0.5 * ROUND as f64);
+                    let n = late.to_usize_in().min(ROUND);
+                    let f = late - n.f64_in();
+                    let [p, q] = [*self.past.at(self.past.len().minus(n.plus(1))), *self.past.at(self.past.len().minus(n.plus(2)))];
+                    let dull = 1.0 - (1.0 - (-to).max(rl(0.0)) * 0.75) * (1.0 - air);
+                    let [a, b] = [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+                    x[c] = a + (b - a) * dull;
+                    c += 1;
+                }
+                (side, air) = (side + turn, air + wind);
+            }
             let y = [x[0] * v[0] * e, x[1] * v[1] * e];
             let o = out.at_mut(i.minus(from));
             *o = [o[0] + y[0], o[1] + y[1]];
             sum = sum + y[0] * y[0] + y[1] * y[1];
             v = [v[0] + d[0], v[1] + d[1]];
             i += 1;
+        }
+        if self.space {
+            let n = self.past.len().minus(ROUND.plus(2));
+            for k in 0..ROUND.plus(2) {
+                calm();
+                *self.past.at_mut(k) = *self.past.at(k.plus(n));
+            }
+            self.past.truncate(ROUND.plus(2));
         }
         sum
     }
@@ -411,14 +471,14 @@ impl Mix {
 
     /// The volumes of the sound `s` at the sample `i` of the film, `low` for others.
     #[inline(never)]
-    fn volume(&self, s: usize, i: usize, low: Real) -> [Real; 2] {
+    fn volume(&self, s: usize, i: usize, low: Real) -> [Real; 4] {
         let s = self.sounds.at(s);
         let last = s.keys.len().minus(1);
         let f = (rl(i.f64()) / self.step).min(rl(last.f64()));
         let k = f.to_usize();
         let (a, b, f) = (*s.keys.at(k), *s.keys.at(k.plus(1).min(last)), f - k.f64());
         let duck = factor(-s.num[7] * low);
-        [(a[0] + (b[0] - a[0]) * f) * duck, (a[1] + (b[1] - a[1]) * f) * duck]
+        [(a[0] + (b[0] - a[0]) * f) * duck, (a[1] + (b[1] - a[1]) * f) * duck, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f]
     }
 
     /// Mixes block `k` of a film of `end` samples and puts it behind `out`, as the 24 bits of a WAV file.
@@ -455,14 +515,12 @@ impl Mix {
                 h = [h[0] * b[0], h[1] * b[1]];
             }
         }
-        for c in &mut self.clips {
+        let mut clips = std::mem::take(&mut self.clips);
+        for c in &mut clips {
             calm();
             if c.stop <= at {
                 empty(&mut c.buf);
             }
-        }
-        for c in &self.clips {
-            calm();
             let (lo, hi) = c.span(k);
             if lo < hi {
                 let v = [self.volume(c.sound, at, *self.low.at(c.sound)), self.volume(c.sound, at.plus(BLOCK), *next.at(c.sound))];
@@ -470,6 +528,7 @@ impl Mix {
                 *level.at_mut(c.sound) = *level.at(c.sound) + x;
             }
         }
+        self.clips = clips;
         self.low = next;
         self.level = level;
         for (i, x) in sum.iter().enumerate() {

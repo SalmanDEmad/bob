@@ -1399,7 +1399,7 @@ fn unread(prog: &Vec<Stmt>, n: &str, mut e: &Expr) -> bool {
 /// Leaves of `prog` what its sounds need: the lines with sound() and the functions here, and what those read.
 #[inline(never)]
 fn heard(prog: Vec<Stmt>) -> Vec<Stmt> {
-    let mut names = st("sound render settings photo units clips");
+    let mut names = st("sound camera render settings photo units clips");
     let mut all = prog;
     let mut out: Vec<Stmt> = Vec::new();
     let mut n = 0;
@@ -2646,7 +2646,7 @@ impl Interp {
     #[inline(never)]
     fn sound(&mut self, a: &Args) -> Result<Value, Fail> {
         let one = rl(-1.0);
-        let mut s = Sound { file: a.word(0, w!("file"), ""), name: a.word(99, w!("name"), ""), under: a.word(99, w!("under"), ""), starts: Vec::new(), num: [one, one, one, one, one, one, rl(100.0), rl(6.0)], keys: Vec::new(), timed: self.timed };
+        let mut s = Sound { file: a.word(0, w!("file"), ""), name: a.word(99, w!("name"), ""), under: a.word(99, w!("under"), ""), starts: Vec::new(), num: [one, one, one, one, one, one, rl(100.0), rl(6.0)], keys: Vec::new(), at: None, near: rl(1.0), timed: self.timed };
         match a.get(1, w!("start")) {
             None => s.starts.put(rl(0.0)),
             Some(v) => {
@@ -2663,7 +2663,13 @@ impl Interp {
         let [end, from, to, _, _, round, peak, duck] = &mut s.num;
         a.set("end from to loop peak duck gain pan", &mut [To::Num(end), To::Num(from), To::Num(to), To::Num(round), To::Num(peak), To::Num(duck), To::Num(&mut gain), To::Num(&mut pan)]);
         // To one side, the other gets lower.
-        s.keys.put([pan, -pan].map(|p| factor(gain) * clamp(1.0 - p, rl(0.0), rl(1.0))));
+        let [l, r] = [pan, -pan].map(|p| factor(gain) * clamp(1.0 - p, rl(0.0), rl(1.0)));
+        s.keys.put([l, r, rl(0.0), rl(0.0)]);
+        if a.kw(w!("at")).is_some() {
+            // The camera may move.
+            (s.at, s.timed) = (Some(a.vec3(99, w!("at"), V3::zero())), true);
+        }
+        s.near = a.num(99, w!("near"), s.near);
         self.scene.sounds.put(s);
         Ok(Value::None)
     }

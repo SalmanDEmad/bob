@@ -144,6 +144,34 @@ class Sound(unittest.TestCase):
         self.mix(bed)
         self.assertIn('no sound has that name=', self.said)
 
+    def test_in_space(self):
+        self.put("a.wav", tone(500, 0.5), kind="f")
+        rms = lambda x: math.sqrt(sum(y * y for y in x) / len(x))
+        cam = "camera((0,-1,0), (0,5,0))\n"
+        left, right = self.mix(cam + 'sound("a.wav", at=(0,3,0))')
+        # In front: the same at both ears, at a quarter of the loudness from 4 times as far.
+        self.assertEqual(left, right)
+        self.assertAlmostEqual(rms(left), rms(tone(500, 0.5)) / 4, 2)
+        far = self.mix(cam + 'sound("a.wav", at=(0,7,0))')[0]
+        self.assertAlmostEqual(rms(far) / rms(left), 0.5, 1)
+        # To the right: later, quieter and duller at the left; and the other way round for a camera that looks back.
+        left, right = self.mix(cam + 'sound("a.wav", at=(9,-1,0), near=0)')
+        self.assertGreater(rms(right), 1.8 * rms(left))
+        first = lambda x: next(i for i, y in enumerate(x) if abs(y) > 0.002)
+        self.assertTrue(20 <= first(left) - first(right) <= 28)
+        back = self.mix('camera((0,-1,0), (0,-5,0))\nsound("a.wav", at=(9,-1,0), near=0)')
+        self.assertEqual((left, right), (back[1], back[0]))
+        # In millimetres it is as far.
+        same = self.mix('units("mm")\ncamera((0,-1000,0), (0,5000,0))\nsound("a.wav", at=(9000,-1000,0), near=0)')
+        self.near(same[0], left, 1e-6)
+        # It passes from left to right, and so does one that stays where it is if the camera turns.
+        for line in ("camera((0,0,0),(0,1,0))\nsound('a.wav', loop=0.1, at=(4*t-4,1,0))", "camera((0,0,0),(1-t,1,0))\nsound('a.wav', loop=0.1, at=(0,2,0))"):
+            left, right = self.mix("render(frames=48, fps=24)\n" + line)
+            self.assertGreater(rms(left[:9600]), 1.2 * rms(right[:9600]))
+            self.assertGreater(rms(right[-9600:]), 1.2 * rms(left[-9600:]))
+        r = self.run_bob('sound("a.wav", at=(0,3,0))')
+        self.assertIn("camera", r.stderr)
+
     def test_too_loud_is_told(self):
         self.put("a.wav", tone(100, 0.2, loud=1.0), kind="f")
         left, _ = self.mix('sound("a.wav", gain=3)\n')
