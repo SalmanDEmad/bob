@@ -1364,7 +1364,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     let sc = &it.scene;
     let mut warns = if o.quiet { found } else { warnings(sc, found) };
     if sc.has_coat_map() && o.outs.iter().any(|p| kind(p, "glb") == 0) {
-        warns.put(cat!(m!("GLB export omits clearcoat_tex")));
+        warns.put(cat!(m!("GLB export omits clearcoat_tex and metal_tex")));
     }
     if !o.outs.is_empty() && picked(sc, &chosen).iter().any(|p| p.1.mat.fur().map_or(false, |f| f.num[7] <= rl(0.0))) {
         warns.put(cat!(m!("fur() shows in renders only: the file has the part without its strands. fur(export=true) puts them in")));

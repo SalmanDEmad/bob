@@ -137,11 +137,11 @@ pub struct Material {
     pub brush: u8,
     /// Made as one layer or by mesh(), which can be open: seen from both sides in a GLB too, if it is.
     pub thin: bool,
-    /// Photo textures: colour, roughness, height, clearcoat, normal and glow maps, each 1 + its
+    /// Photo textures: colour, roughness, height, clearcoat, normal, glow and metal maps, each 1 + its
     /// index in `Scene::tex` (0 = none), boxed onto the surface in world space in tiles `tscale`
     /// metres wide, or by the part's UVs.
     pub tscale: Real,
-    pub ti: [u8; 6],
+    pub ti: [u8; 7],
     /// The maps are as glTF has them: that of roughness has it in green and metal in blue, both times the
     /// numbers here, and what glows does not show the colours. This is 1 + the number of the material in its file, or
     /// `u32::MAX` if the pictures are left out as the part has several; 0 = they are not.
@@ -303,7 +303,7 @@ impl Material {
     #[inline(never)]
     pub fn bare(&mut self) {
         if self.gl > 0 {
-            (self.ti, self.gl) = ([0; 6], 0);
+            (self.ti, self.gl) = ([0; 7], 0);
         }
         self.cut = rl(0.0);
     }
@@ -322,7 +322,7 @@ impl Material {
     /// and windows unless the part still stands upright) and boxed pictures do not. Fur does, and all
     /// on the part with it.
     pub fn turns(&self) -> bool {
-        self.fur().is_some() || self.ti == [0; 6] && match self.sk {
+        self.fur().is_some() || self.ti == [0; 7] && match self.sk {
             0 => self.fin > FN_NONE || self.brush > 0 || self.fx.y > rl(0.0) || self.rough_var > rl(0.0),
             SH_BRICK | SH_WINDOWS => self.axes()[2].z == rl(1.0),
             SH_GRADIENT | SH_ALPINE | SH_RIPPLE => false,
@@ -409,7 +409,7 @@ impl Material {
             brush: 0,
             thin: false,
             tscale: rl(1.0),
-            ti: [0; 6],
+            ti: [0; 7],
             gl: 0,
             cut: rl(0.0),
             sss: rl(0.0),

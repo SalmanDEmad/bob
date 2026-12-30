@@ -102,6 +102,12 @@ render(size=({WIDTH},{HEIGHT}),spp=12,bounces=2,seed=17,threads=1,denoise=false,
         mapped = self.render('clearcoat_tex="coat.hdr"', preset="rubber")
         self.assertEqual(mapped, self.render("clearcoat=1", preset="rubber"))
 
+    def test_metal_tex(self):
+        write_tile(self.dir / "coat.hdr", lambda x: (128,) * 3, exponent=128)
+        base = 'color=(0.8,0.6,0.3),roughness=0.3,'
+        self.assertEqual(self.render(base + 'metallic=0.3,metal_tex="coat.hdr"'), self.render(base + "metallic=0.5"))
+        self.assertNotEqual(self.render(base + "metallic=0.5"), self.render(base + "metallic=0"))
+
     def test_clearcoat_with_other_maps(self):
         write_tile(self.dir / "base.hdr", lambda x: (48, 32, 16))
         write_tile(self.dir / "rough.hdr", lambda x: (192,) * 3)

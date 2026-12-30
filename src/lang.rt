@@ -1162,7 +1162,7 @@ impl Scene {
     /// Whether a part has pictures on it by its own UVs.
     #[inline(never)]
     pub fn uv_maps(&self) -> bool {
-        self.parts.iter().any(|p| !p.1.mat.uv().is_empty() && p.1.mat.ti != [0; 6])
+        self.parts.iter().any(|p| !p.1.mat.uv().is_empty() && p.1.mat.ti != [0; 7])
     }
 
     /// How much of `m` is there: its alpha, and what `Material::cut` says of that times the alpha of its picture; 0 if it
@@ -1185,7 +1185,7 @@ impl Scene {
 
     #[inline(never)]
     pub fn has_coat_map(&self) -> bool {
-        self.parts.iter().any(|p| p.1.mat.ti[3] > 0) || self.render.ground_mat.ti[3] > 0
+        self.parts.iter().any(|p| p.1.mat.ti[3].max(p.1.mat.ti[6]) > 0) || self.render.ground_mat.ti[3].max(self.render.ground_mat.ti[6]) > 0
     }
 
     /// Whether no other part was made from part `name` (so it shows in renders).
@@ -4158,7 +4158,7 @@ impl Interp {
                 }
                 // Sculta's faces= paints only some faces; Bob has one material a part.
                 // Which picture has which number depends on what came before.
-                self.timed = self.timed || m.mat.ti != [0; 6];
+                self.timed = self.timed || m.mat.ti != [0; 7];
                 if a.kw(w!("faces")).is_some() {
                     self.note(words!(m!("mat(faces=) is not supported: the material covers the whole part")));
                 }
@@ -4632,7 +4632,7 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
     };
     m.sss_color = a.col(99, w!("sss_color"), m.sss_color);
     // A photo replaces the procedural pattern, untinted unless color= is given.
-    let ti = [tex_arg(a, w!("texture"), tex, m.ti[0]), tex_arg(a, w!("rough_tex"), tex, m.ti[1]), tex_arg(a, w!("bump_tex"), tex, m.ti[2]), m.ti[3], m.ti[4], m.ti[5]];
+    let ti = [tex_arg(a, w!("texture"), tex, m.ti[0]), tex_arg(a, w!("rough_tex"), tex, m.ti[1]), tex_arg(a, w!("bump_tex"), tex, m.ti[2]), m.ti[3], m.ti[4], m.ti[5], m.ti[6]];
     if ti != m.ti {
         m.set_shader("");
         if a.kw(w!("color")).is_none() {
@@ -4640,8 +4640,9 @@ fn apply_material(m: &mut Material, a: &Args, first: usize, tex: &mut Vec<String
         }
         m.ti = ti;
     }
-    // A coat mask or a normal map leaves the underlying colour and procedural shader intact.
+    // A coat mask, a normal map or one of metal leaves the underlying colour and procedural shader intact.
     m.ti[3] = tex_arg(a, w!("clearcoat_tex"), tex, m.ti[3]);
+    m.ti[6] = tex_arg(a, w!("metal_tex"), tex, m.ti[6]);
     m.ti[4] = tex_arg(a, w!("normal_tex"), tex, m.ti[4]);
     m.tscale = fmax(a.num(99, w!("tscale"), m.tscale), rl(1e-3));
     // Pictures go on by the part's UVs, if it has them, unless told otherwise.

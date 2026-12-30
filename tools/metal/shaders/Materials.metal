@@ -429,7 +429,8 @@ inline Mat eval_material(const device RawMat &m, float3 pw, thread float3 &n,
     float tile = m.pattern.w < 0.0f ? 1.0f : max(m.pattern.w, 1e-3f);
     bool laid = sheet.at.z > 0.0f;
 #define LOOK(i, offset) (laid ? mat_sheet(info[(i)-1u], pixels, sheet, offset) : mat_photo(info[(i)-1u], pixels, pw, offset, n, tile))
-    uint more = as_type<uint>(m.sssColor.w), coat = more & 0xffffu, tilt = more >> 16;
+    uint more = as_type<uint>(m.sssColor.w), coat = more & 255u, metal = more >> 8 & 255u, tilt = more >> 16;
+    if (metal > 0u) out.metallic = lum(LOOK(metal, float3(0.0f)));
     if (m.images.x > 0) {
         float3 c = LOOK(m.images.x, float3(0.0f));
         out.base = c * m.color.xyz;

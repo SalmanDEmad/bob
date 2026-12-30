@@ -1250,7 +1250,7 @@ fn eval_material(m: &Material, pw: &V3, n: &V3, tex: &Place, d: &V3, fp: Real, i
         rough += m.rough_var * 0.3 * smooth_step(rl(0.3), rl(0.85), if fp > rl(0.1) { rl(0.515) } else { fbm(turn(pw.sub(tex.0)).mul(rl(30.0)), 5) });
     }
     let mut coat = m.clearcoat;
-    if m.ti != [0; 6] {
+    if m.ti != [0; 7] {
         (base, rough, nn, coat) = photo(m, imgs, *pw, nn, base, rough, uv, &mut emit, &mut metallic);
     }
     (
@@ -1402,7 +1402,7 @@ fn inside(o: &V3, e: &V3, wide: Real, bay: Real, r: Real) -> (Real, Real) {
 /// The light the surface gives off, `emit`, shows the picture too.
 fn photo(m: &Material, imgs: &Vec<Arc<Img>>, p: V3, n: V3, base: V3, rough: Real, uv: &[V3; 3], emit: &mut V3, metal: &mut Real) -> (V3, Real, V3, Real) {
     let at: Spot = (imgs, p, n, m.tscale, uv);
-    let t = |k: usize, off: V3| tri(&at, m.ti[k % 6] as usize, &off);
+    let t = |k: usize, off: V3| tri(&at, m.ti[k % 7] as usize, &off);
     let mut r = (base, rough, n, m.clearcoat);
     if m.ti[0] > 0 {
         let c = t(0, V3::zero());
@@ -1417,6 +1417,9 @@ fn photo(m: &Material, imgs: &Vec<Arc<Img>>, p: V3, n: V3, base: V3, rough: Real
         if m.gl > 0 {
             (r.1, *metal) = (c.y * m.roughness, *metal * c.z);
         }
+    }
+    if m.ti[6] > 0 {
+        *metal = t(6, V3::zero()).lum();
     }
     if m.ti[5] > 0 {
         *emit = emit.hadamard(t(5, V3::zero()));
@@ -4258,7 +4261,7 @@ fn rest_records(mt: &mut Material, idx: &Vec<u32>, vs: &Vec<V3>, eb: u32, edges:
 #[inline(never)]
 
 fn uv_records(mt: &mut Material, uv: &Vec<V3>, eb: u32, edges: &mut Vec<V3>) -> u32 {
-    if mt.ti == [0; 6] || uv.is_empty() {
+    if mt.ti == [0; 7] || uv.is_empty() {
         return eb;
     }
     mt.tscale = rl(-uv.len().f64());
@@ -4594,7 +4597,7 @@ pub fn render(sc: &Scene, parts: &Vec<&Mesh>, clock: impl Fn(std::time::Instant)
         world.horizon = V3::splat(rl(if own { 0.55 } else { 0.38 }));
         world.bottom = world.horizon;
         let g = &rs.ground_mat;
-        if g.sk == 0 && g.color.x == rl(0.6) && g.ti == [0; 6] {
+        if g.sk == 0 && g.color.x == rl(0.6) && g.ti == [0; 7] {
             world.sweep = lo.add(hi).mul(rl(0.5));
             world.sweep.z = hi.sub(lo).len() * 0.5;
             // White things stand out from the floor.
@@ -5197,12 +5200,12 @@ fn shape(p: &Mesh, sc: &Scene, unit: Real) -> u64 {
         }
         h = !h;
     }
-    let [a, b, c, d, e, f] = m.ti;
+    let [a, b, c, d, e, f, metal] = m.ti;
     h ^= u64::from_le_bytes([a, b, c, d, e, f, m.sk, m.fin | m.brush << 4]);
     let (alpha, cut) = sc.cut(m);
     let more = [
         v3(alpha, m.metallic, m.roughness), v3(m.emission_strength, m.transmission, m.ior), v3(m.depth, m.clearcoat, m.sheen), v3(m.shader_scale, m.bump, m.snow),
-        v3(m.lit, m.aniso, m.rough_var), v3(m.fin_k, m.vary, m.tscale), v3(m.sss, p.smooth, cut + if m.gl > 0 { 4.0 } else { 0.0 }),
+        v3(m.lit, m.aniso, m.rough_var), v3(m.fin_k, m.vary, m.tscale), v3(m.sss, p.smooth, cut + if m.gl > 0 { 4.0 } else { 0.0 } + f64::from(metal) * 8.0),
     ];
     tally(&mut h, V3::zero(), &more);
     tally(&mut h, V3::zero(), &m.axes());

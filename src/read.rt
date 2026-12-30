@@ -73,17 +73,17 @@ impl Loaded {
                     replace_by(&mut out, m.dup());
                 } else {
                     if out.mat.gl != m.mat.gl {
-                        (out.mat.ti, out.mat.gl) = ([0; 6], u32::MAX);
+                        (out.mat.ti, out.mat.gl) = ([0; 7], u32::MAX);
                     }
                     out.append(m);
                 }
-                if out.mat.ti != [0; 6] {
+                if out.mat.ti != [0; 7] {
                     m.soup(&mut uv);
                 }
             }
             calm();
         }
-        if out.mat.ti != [0; 6] {
+        if out.mat.ti != [0; 7] {
             out.mat.set(None, uv);
         } else {
             free!(uv);
@@ -102,7 +102,7 @@ impl Loaded {
                 *t = if p.is_empty() { 0 } else { crate::lang::picture(p, tex) };
             }
         }
-        if m.ti == [0; 6] {
+        if m.ti == [0; 7] {
             m.gl = 0;
         }
     }
@@ -651,7 +651,7 @@ impl<'a> Gltf<'a> {
                 self.map(o, key, i, how, m, &mut lay, got);
             }
         }
-        if m.ti != [0; 6] {
+        if m.ti != [0; 7] {
             m.gl = nth.up().u32();
         }
         lay

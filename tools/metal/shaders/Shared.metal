@@ -17,7 +17,7 @@ struct RawMat {
     float4 edge;        // xyz edge tint, w rough_var
     float4 tex;         // xyz bbox centre, w half-height
     float4 sssRadius;   // w bitcast: where a bent part's corners before the bend are, past its first edge record
-    float4 sssColor;    // w bitcast: 1-based clearcoat picture, and normal map times 65536 (0 = none)
+    float4 sssColor;    // w bitcast: 1-based pictures of 8 bits each: clearcoat, metal, and the normal map (0 = none)
     float4 grain;       // xyz direction the piece runs in, w finish (0 or 1 = none, 2 solid, 3 cloth)
     float4 thin;        // xyz its thinnest way across, w lumps of the finish to a unit of length
     uint4 images;       // xyz 1-based colour, roughness, bump (0 = none), w brush
