@@ -529,16 +529,57 @@ fn middle(b: &Space) -> [f32; 4] {
     std::array::from_fn(|k| b[0][k] + b[1][k])
 }
 
+/// The numbers up to `n` in as many runs as there are `tasks`, `f` of each on a thread of its own, in their order.
+/// Few are one run.
+fn runs<T: Send>(n: usize, tasks: usize, f: impl Fn(std::ops::Range<usize>) -> T + Sync) -> Vec<T> {
+    let tasks = if n > 1 << 16 { tasks.max(1) } else { 1 };
+    if tasks == 1 {
+        return vec![f(0..n)];
+    }
+    let (each, f) = (n.div_ceil(tasks), &f);
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..n).step_by(each).map(|i| s.spawn(move || f(i..(i + each).min(n)))).collect();
+        all.into_iter().map(|t| t.join().expect("tree builder panicked")).collect()
+    })
+}
+
+/// `f` of all numbers up to `n`, made on several threads.
+fn filled<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let mut out = Vec::with_capacity(n);
+    let at = out.as_mut_ptr() as usize;
+    runs(n, std::thread::available_parallelism().map_or(1, |n| n.get()), |r| {
+        for i in r {
+            // SAFETY: there is room for n, and each number is in one run only.
+            unsafe { (at as *mut T).add(i).write(f(i)) };
+        }
+    });
+    // SAFETY: all of them are written.
+    unsafe { out.set_len(n) };
+    out
+}
+
 /// Orders `items` into the leaves of a tree at most `depth` nodes deep, which is what the walk's stack
 /// holds. Gives the root's reference and box; `first` is where `items` begins in the whole order.
 fn grow(items: &mut [Space], first: usize, depth: u32, tasks: usize, nodes: &mut Vec<Node>) -> (u32, Space) {
     let n = items.len();
     let mut all = EMPTY;
     let mut mids = EMPTY;
-    for b in items.iter() {
-        join(&mut all, b);
+    let see = |r: std::ops::Range<usize>, all: &mut Space, mids: &mut Space| for b in &items[r] {
+        join(all, b);
         let c = middle(b);
-        join(&mut mids, &[c, c]);
+        join(mids, &[c, c]);
+    };
+    if n > 1 << 16 && tasks > 1 {
+        for (a, m) in runs(n, tasks, |r| {
+            let mut out = (EMPTY, EMPTY);
+            see(r, &mut out.0, &mut out.1);
+            out
+        }) {
+            join(&mut all, &a);
+            join(&mut mids, &m);
+        }
+    } else {
+        see(0..n, &mut all, &mut mids);
     }
     if n <= LEAF {
         return (0x8000_0000 | ((n as u32 - 1) << 29) | first as u32, all);
@@ -550,10 +591,24 @@ fn grow(items: &mut [Space], first: usize, depth: u32, tasks: usize, nodes: &mut
     let mut cut = 0;
     if size(axis) > 0.0 && scale.is_finite() {
         let mut bins = [(0usize, EMPTY); BINS];
-        for b in items.iter() {
+        let count = |r: std::ops::Range<usize>, bins: &mut [(usize, Space); BINS]| for b in &items[r] {
             let to = &mut bins[bin(b)];
             to.0 += 1;
             join(&mut to.1, b);
+        };
+        if n > 1 << 16 && tasks > 1 {
+            for some in runs(n, tasks, |r| {
+                let mut bins = [(0usize, EMPTY); BINS];
+                count(r, &mut bins);
+                bins
+            }) {
+                for (to, b) in bins.iter_mut().zip(&some) {
+                    to.0 += b.0;
+                    join(&mut to.1, &b.1);
+                }
+            }
+        } else {
+            count(0..n, &mut bins);
         }
         let mut right = [(0usize, EMPTY); BINS + 1];
         for k in (0..BINS).rev() {
@@ -591,7 +646,7 @@ fn grow(items: &mut [Space], first: usize, depth: u32, tasks: usize, nodes: &mut
     let (a, b) = if tasks > 1 && n > 1 << 14 {
         // A small outlying object can leave almost all the work on one side.
         let right = ((tasks * r.len() + n / 2) / n).clamp(1, tasks - 1);
-        let mut more = Vec::new();
+        let mut more = Vec::with_capacity(r.len() / 2);
         let (a, mut b) = std::thread::scope(|s| {
             let more = &mut more;
             let t = s.spawn(move || grow(r, first + mid, depth - 1, right, more));
@@ -686,14 +741,16 @@ fn vectors(bytes: &[u8]) -> Vec<[f32; 4]> {
 /// Read the boxes from the caller's bytes. Only the triangles in leaf order need a copy.
 fn triangle_tree(bytes: &[u8]) -> (Vec<Node>, Vec<[u8; 48]>) {
     let (corners, _) = bytes.as_chunks::<48>();
-    let (nodes, ids) = tree(corners.iter().map(|t| {
+    let (nodes, ids) = tree(filled(corners.len(), |i| {
+        let t = &corners[i];
         around(&[vector(t), vector(&t[16..]), vector(&t[32..])], 0.0)
-    }).collect());
-    let order = ids.into_iter().map(|i| {
+    }));
+    let order = filled(ids.len(), |k| {
+        let i = ids[k];
         let mut t = corners[i as usize];
         t[12..16].copy_from_slice(&i.to_ne_bytes()); // the number beside the first corner
         t
-    }).collect();
+    });
     (nodes, order)
 }
 
