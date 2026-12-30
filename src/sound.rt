@@ -28,6 +28,10 @@ pub struct Sound {
     /// The volume at the left and at the right, as factors: in the first frame, and then in the next ones if it is `timed`.
     /// Then for one that is somewhere: how far to the right that is, -1 to 1, and how much of the high tones the air takes.
     pub keys: Vec<[Real; 4]>,
+    /// The frame of the film that the first of them is for.
+    pub key: usize,
+    /// Of one in the script of a shot: what is to be added to its times, and from when to when that shot is.
+    pub shot: [Real; 3],
     /// at= and near=.
     pub at: Option<V3>,
     pub near: Real,
@@ -53,6 +57,25 @@ impl Sound {
     #[inline(never)]
     pub fn same(&self, o: &Sound) -> bool {
         crate::text::is(&self.file, &o.file) && self.starts == o.starts && self.num == o.num
+    }
+
+    /// Makes it one of the shot `s`, for which it has its volume in each frame, and which the shot `next` may come over at its
+    /// end. `of` has more volumes, for all sounds there.
+    #[inline(never)]
+    pub fn within(&mut self, s: &crate::lang::Shot, next: Option<&crate::lang::Shot>, of: &Vec<Sound>, fps: Real) {
+        let at = rl(s.at.f64());
+        self.key = s.at;
+        self.shot = [(at - s.first.f64()) / fps, at / fps, (at + s.n.f64()) / fps];
+        for (j, k) in self.keys.iter_mut().enumerate() {
+            let now = s.at.plus(j);
+            let [a, b] = s.light(now);
+            // Both of a crossfade together are as loud as one.
+            let mut much = a * (b * next.filter(|n| n.has(now)).map_or(rl(1.0), |n| 1.0 - n.light(now)[1])).sqrt();
+            for o in of {
+                much = if o.file.is_empty() { much * o.keys.at(j)[0] } else { much };
+            }
+            (k[0], k[1]) = (k[0] * much, k[1] * much);
+        }
     }
 
     /// The first sample that counts of its file `w`, and the one after the last.
@@ -195,7 +218,7 @@ fn samples(t: Real) -> usize {
     (t * RATE.f64()).round().to_usize().min(1 << 40)
 }
 
-/// Adds the clips of the sound `k`, `s`, whose file is `w`, to a film of `end` samples (`usize::MAX`: as long as its sounds).
+/// Adds the clips of the sound `k`, `s`, whose file is `w`, to a film of `end` samples (or as long as its sounds, from 2^40 on).
 #[inline(never)]
 pub fn lay(out: &mut Vec<Clip>, k: usize, s: &Sound, w: Wav, end: usize) -> Result<(), Fail> {
     let [till, _, _, fade_in, fade_out, round, _, _] = s.num;
@@ -205,21 +228,25 @@ pub fn lay(out: &mut Vec<Clip>, k: usize, s: &Sound, w: Wav, end: usize) -> Resu
     if whole == 0 {
         return Err(words!(m!("sound: nothing is left of "), &s.file, m!(" between from= and to=: it has "), Fixed(secs(w.len), 3), w!(" s")));
     }
-    let stop = if till < rl(0.0) { end } else { samples(till).min(end) };
+    let [add, open, close] = s.shot;
+    let end = samples(close).min(end);
+    let stop = if till < rl(0.0) { end } else { samples(till + add).min(end) };
     // 5 ms where it is cut, so that it does not click.
     let soft = |t: Real, cut: bool| samples(if t < rl(0.0) { rl(if cut { 0.005 } else { 0.0 }) } else { t });
     let blend = samples(round).min(whole / 2);
-    let again = round > rl(0.0) && stop < usize::MAX;
+    let again = round > rl(0.0) && stop < 1 << 40;
     for t in &s.starts {
         // Counted from long before the film, as it may start there.
         let zero = 1usize << 40;
-        let mut from_at = zero.plus(samples(*t)).minus(samples(-*t).min(zero));
-        let rise = (from_at.saturating_sub(zero), soft(fade_in, from_at < zero || from > 0));
+        let t = *t + add;
+        let mut from_at = zero.plus(samples(t)).minus(samples(-t));
+        let open = zero.plus(samples(open));
+        let rise = (from_at.max(open).minus(zero), soft(fade_in, from_at < open || from > 0));
         let mut n = 0usize;
         loop {
             calm();
             let last = from_at.plus(whole).saturating_sub(zero);
-            let (at, skip) = (from_at.saturating_sub(zero), zero.saturating_sub(from_at));
+            let (at, skip) = (from_at.max(open).minus(zero), open.saturating_sub(from_at));
             // Where the whole of it ends.
             let e = if again { stop } else { stop.min(last) };
             if at < e.min(last) {
@@ -474,7 +501,7 @@ impl Mix {
     fn volume(&self, s: usize, i: usize, low: Real) -> [Real; 4] {
         let s = self.sounds.at(s);
         let last = s.keys.len().minus(1);
-        let f = (rl(i.f64()) / self.step).min(rl(last.f64()));
+        let f = clamp(rl(i.f64()) / self.step - s.key.f64(), rl(0.0), rl(last.f64()));
         let k = f.to_usize();
         let (a, b, f) = (*s.keys.at(k), *s.keys.at(k.plus(1).min(last)), f - k.f64());
         let duck = factor(-s.num[7] * low);

@@ -1,0 +1,9 @@
+# Film: a title, two shots of the dominoes with a crossfade, and the end. Draft in a few seconds:
+#   cd examples && bob eval --fast --size 320x180 --render film.y4m film.pipe
+# Sound goes here too: a = shot(...); sound("hit.wav", start=a+38/fps), then --render film.wav and
+#   ffmpeg -i film.y4m -i film.wav film.mp4
+render(size=(960,540), fps=24)
+shot("title.pipe", frames=48, fade=(0.5,0.5), set='text="DOMINOES"')
+shot("dominoes.pipe", frames=(0,71))
+shot("dominoes.pipe", frames=(60,143), cross=0.5)
+shot("title.pipe", frames=36, fade=0.5, set='text="THE END"')

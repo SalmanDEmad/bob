@@ -805,6 +805,167 @@ fn render_image(sc: &Scene, o: &Opts, sum: &mut render::Past, moment: usize, las
     Ok(img)
 }
 
+/// What the pictures of a shot are made with, from one to the next.
+#[derive(Drop)]
+pub struct Reel {
+    /// Which shot of the film it is.
+    shot: usize,
+    /// The script, or nothing for pictures that are there, and what the command line says to it.
+    src: String,
+    o: Opts,
+    it: Interp,
+    past: render::Past,
+    /// How many frames the script has.
+    n: usize,
+    /// Whether one picture is shown all the time, and that, once it is there.
+    still: bool,
+    kept: Vec<u8>,
+    size: (usize, usize),
+}
+
+/// How many frames the script `src` of the shot `s` has, once `it` has run it: 1 for a still, else at least as many as the
+/// shot needs.
+#[unconfined]
+#[inline(never)]
+fn length(it: &mut Interp, src: &str, o: &Opts, s: &Shot, fps: usize) -> Result<usize, Fail> {
+    eval_loaded(it, src, o, rl(0.0), 2, fps).map_err(|e| words!(&s.file, w!(": "), e))?;
+    let sc = &it.scene;
+    if !sc.shots.is_empty() {
+        return Err(words!(&s.file, m!(": a shot has no shots of its own")));
+    }
+    // What falls did so only as long as that run.
+    renew(&mut it.world, None);
+    let clips: usize = sc.clips.iter().map(|c| c.frames(rl(fps.f64())).to_usize()).sum();
+    let n = clips.max(sc.render.frames.to_usize());
+    Ok(if n < 2 { 1 } else { n.max(s.first.plus(s.n)) })
+}
+
+/// The options for a shot of the film that `sc` is and that `o` are for.
+#[inline(never)]
+fn for_shot(o: &Opts, sc: &Scene, s: &Shot) -> Result<Opts, Fail> {
+    let mut p = parse_opts(&Vec::new(), 0)?;
+    p.size = (sc.render.width, sc.render.height);
+    (p.scene, p.strict, p.preview, p.spp, p.fast) = (o.scene, o.strict, o.preview, o.spp, o.fast || sc.render.fast);
+    // So that it keeps the parts that do not change.
+    p.renders.put(w!(".png").text());
+    if !s.set.is_empty() {
+        p.sets.put(st(&s.set));
+    }
+    Ok(p)
+}
+
+/// Whether the file is a picture, by its name.
+fn is_picture(path: &str) -> bool {
+    kind(path, "png jpg jpeg") < 99
+}
+
+/// Makes what the shot number `i` is made with.
+#[unconfined]
+#[inline(never)]
+fn reel(sc: &Scene, i: usize, o: &Opts, fps: usize) -> Result<Box<Reel>, Fail> {
+    let s = sc.shots.at(i);
+    let mut r = Box::new(Reel { shot: i, src: String::new(), o: for_shot(o, sc, s)?, it: Interp::new(), past: (Vec::new(), None), n: 0, still: false, kept: Vec::new(), size: (0, 0) });
+    if is_picture(&s.file) {
+        // Without the first of a row, the file of that name.
+        r.still = piece(&numbered(&s.file, s.first), 0, 1).is_err() && piece(&s.file, 0, 1).is_ok();
+        return Ok(r);
+    }
+    r.src = read_script(&s.file, &o.units)?;
+    let Reel { src, o, it, .. } = &mut *r;
+    let n = length(it, src, o, s, fps)?;
+    if n > 1 {
+        it.held = around(it, src, o, n, fps);
+    }
+    it.held.threads = sc.render.threads;
+    (r.n, r.still) = (n, n == 1);
+    Ok(r)
+}
+
+/// Frame `k` of the film whose shots `sc` has: the shot that is there, over the one before while that ends.
+#[unconfined]
+#[inline(never)]
+fn cut(sc: &Scene, reels: &mut Vec<Box<Reel>>, o: &Opts, k: usize, fps: usize) -> Result<render::Image, Fail> {
+    let (w, h) = (sc.render.width, sc.render.height);
+    let mut out = render::Image { w, h, rgb: filled(w.times(h).times(3), 0u8), a: Vec::new(), stats: String::new() };
+    let mut i = 0;
+    while let Some(r) = reels.get(i) {
+        if sc.shots.get(r.shot).is_some_and(|s| s.has(k)) {
+            i = i.up();
+        } else {
+            let_go(reels.remove(i));
+        }
+    }
+    for (i, s) in sc.shots.iter().enumerate() {
+        calm();
+        if !s.has(k) {
+            continue;
+        }
+        // In 65536ths.
+        let [light, over] = s.light(k).map(|x| (x * 65536.0).to_usize());
+        let mut img = render::Image { w, h, rgb: Vec::new(), a: Vec::new(), stats: String::new() };
+        if !s.file.is_empty() {
+            let j = match reels.iter().position(|r| r.shot == i) {
+                Some(j) => j,
+                None => {
+                    reels.put(reel(sc, i, o, fps)?);
+                    reels.len().minus(1)
+                }
+            };
+            img = still(reels.at_mut(j), s, s.first.plus(k.minus(s.at)), fps)?;
+        }
+        if img.w == w && img.h == h && !img.rgb.is_empty() && light.min(over) == 65536 {
+            std::mem::swap(&mut out, &mut img);
+            continue;
+        }
+        let much = light.times(over) >> 16;
+        for (i, b) in out.rgb.iter_mut().enumerate() {
+            calm();
+            // One of another size is stretched. Black has no pixels.
+            let (y, x) = (i.over(w.times(3)), i.modulo(w.times(3)) / 3);
+            let from = y.times(img.h).over(h).times(img.w).plus(x.times(img.w).over(w)).times(3).plus(i % 3);
+            let a = img.rgb.get(from).map_or(0, |v| *v as usize);
+            *b = ((a.times(much).plus((*b as usize).times(65536usize.minus(over))).plus(32768) >> 16).min(255)) as u8;
+        }
+        std::mem::swap(&mut out.stats, &mut img.stats);
+    }
+    Ok(out)
+}
+
+/// Picture `k` of the shot `s`, or its only one.
+#[unconfined]
+#[inline(never)]
+fn still(r: &mut Reel, s: &Shot, k: usize, fps: usize) -> Result<render::Image, Fail> {
+    if !r.still {
+        return read_or_draw(r, s, k, fps);
+    }
+    if r.kept.is_empty() {
+        let img = read_or_draw(r, s, 0, fps)?;
+        (r.kept, r.size) = (img.rgb, (img.w, img.h));
+    }
+    Ok(render::Image { w: r.size.0, h: r.size.1, rgb: copied(&r.kept), a: Vec::new(), stats: String::new() })
+}
+
+/// Picture `k` of the shot `s`: read, if it is there, else drawn.
+#[unconfined]
+#[inline(never)]
+fn read_or_draw(r: &mut Reel, s: &Shot, k: usize, fps: usize) -> Result<render::Image, Fail> {
+    let name = if r.src.is_empty() { &s.file } else { &s.pictures };
+    let file = if r.still && r.src.is_empty() || name.is_empty() { st(name) } else { numbered(name, k) };
+    if !r.src.is_empty() && (file.is_empty() || piece(&file, 0, 1).is_err()) {
+        return picture(&mut r.it, &r.src, &r.o, k, r.n, fps, &mut r.past).map_err(|e| words!(&s.file, w!(": "), e));
+    }
+    let f = read_image(&file, 5)?;
+    let mut img = render::Image { w: 0, h: 0, rgb: Vec::new(), a: Vec::new(), stats: String::new() };
+    if let Some(im) = &f.im {
+        (img.w, img.h) = (im.w, im.h);
+        for c in im.raw.iter().take(im.w.times(im.h)) {
+            export::add(&mut img.rgb, &[(c & 255) as u8, (c >> 8 & 255) as u8, (c >> 16 & 255) as u8]);
+        }
+    }
+    let_go(f);
+    Ok(img)
+}
+
 /// Renders frame `k` of `n` (evaluating the script again for it when there are several). `sum` has what the one before was made from.
 #[unconfined]
 #[inline(never)]
@@ -812,6 +973,12 @@ fn picture(it: &mut Interp, src: &str, o: &Opts, k: usize, n: usize, fps: usize,
     let t = std::time::Instant::now();
     let now = rl(k.f64());
     prepare_frame(it, src, o, now, n, fps, n > 1)?;
+    if !it.scene.shots.is_empty() {
+        let mut reels = std::mem::take(&mut it.reels);
+        let img = cut(&it.scene, &mut reels, o, k, fps);
+        it.reels = reels;
+        return img;
+    }
     // With shutter=, the frame is the mean of moments spread over the time that the shutter is open.
     let open = it.scene.render.shutter.min(rl(1.0));
     let moments = if open > rl(0.0) && !it.scene.render.fast { (it.scene.render.spp / 2).max(1).min(32) } else { 1 };
@@ -915,7 +1082,7 @@ fn piece(path: &str, at: usize, n: usize) -> Result<(Vec<u8>, usize), Fail> {
 fn track(src: &str, o: &Opts, n: usize, fps: usize, written: &mut Vec<String>, warns: &mut Vec<String>) -> Result<(), Fail> {
     let (mut it, mut mix) = (Box::new(Interp::new()), Box::new(sound::Mix::new()));
     mix.step = rl(sound::RATE.f64()) / fps.f64();
-    let r = match hear(&mut it, &mut mix, src, o, n, fps) {
+    let r = match hear_all(&mut it, &mut mix, src, o, n, fps) {
         Ok(()) => write_track(&mut mix, o, n, written, warns),
         e => e,
     };
@@ -925,15 +1092,54 @@ fn track(src: &str, o: &Opts, n: usize, fps: usize, written: &mut Vec<String>, w
     r
 }
 
-/// Runs what the sounds need of the script, for each frame if anything of them follows the time.
+/// Collects the sounds of the script, and those of the scripts that are its shots.
 #[unconfined]
 #[inline(never)]
-fn hear(it: &mut Interp, mix: &mut sound::Mix, src: &str, o: &Opts, n: usize, fps: usize) -> Result<(), Fail> {
+fn hear_all(it: &mut Interp, mix: &mut sound::Mix, src: &str, o: &Opts, n: usize, fps: usize) -> Result<(), Fail> {
+    hear(it, &mut mix.sounds, src, o, [0, n, n, fps], false)?;
+    for (i, s) in it.scene.shots.iter().enumerate() {
+        calm();
+        if s.file.is_empty() || is_picture(&s.file) {
+            continue;
+        }
+        let mut src = read_script(&s.file, &o.units)?;
+        if has(&src, "sound") {
+            let (mut own, p) = (Box::new(Interp::new()), for_shot(o, &it.scene, s)?);
+            own.hear = true;
+            let all = length(&mut own, &src, &p, s, fps)?.max(s.first.plus(s.n));
+            let mut sounds = Vec::new();
+            hear(&mut own, &mut sounds, &src, &p, [s.first, s.n, all, fps], true).map_err(|e| words!(&s.file, w!(": "), e))?;
+            let_go(own);
+            let_go(p);
+            let mut of = Vec::new();
+            while let Some(x) = sounds.pop() {
+                if x.file.is_empty() { of.push(x) } else { mix.sounds.push(x) }
+            }
+            for x in mix.sounds.iter_mut() {
+                if x.key == usize::MAX {
+                    x.within(s, it.scene.shots.get(i.up()), &of, rl(fps.f64()));
+                }
+            }
+            free!(of, sounds);
+        }
+        free!(src);
+    }
+    if mix.sounds.iter().all(|s| s.file.is_empty()) {
+        return Err(m!("nothing to hear: the script has no sound(\"f.wav\")").fail());
+    }
+    Ok(())
+}
+
+/// Runs what the sounds need of the script and puts them in `sounds`, for `many` frames from the `first` of its `n` on: for
+/// each if anything of them follows the time, or if it is that of a `shot`.
+#[unconfined]
+#[inline(never)]
+fn hear(it: &mut Interp, sounds: &mut Vec<sound::Sound>, src: &str, o: &Opts, [first, many, n, fps]: [usize; 4], shot: bool) -> Result<(), Fail> {
     it.hear = true;
     let mut f = 0;
-    while f < n && (f == 0 || mix.sounds.iter().any(|s| s.timed)) {
+    while f < many && (f == 0 || shot || sounds.iter().any(|s| s.timed)) {
         calm();
-        eval_loaded(it, src, o, rl(f.f64()), n, fps).map_err(|e| words!(w!("frame "), f, w!(": "), e))?;
+        eval_loaded(it, src, o, rl(first.plus(f).f64()), n, fps).map_err(|e| words!(w!("frame "), first.plus(f), w!(": "), e))?;
         let sc = &mut it.scene;
         let now = &mut sc.sounds;
         for s in now.iter_mut() {
@@ -943,18 +1149,19 @@ fn hear(it: &mut Interp, mix: &mut sound::Mix, src: &str, o: &Opts, n: usize, fp
             s.place(&sc.camera, export::unit_mm(&sc.units) * 0.001);
         }
         if f == 0 {
-            std::mem::swap(now, &mut mix.sounds);
-        } else if now.len() != mix.sounds.len() || !now.iter().zip(mix.sounds.iter()).all(|(a, b)| a.same(b)) {
+            std::mem::swap(now, sounds);
+            for s in sounds.iter_mut() {
+                // To be placed by its shot.
+                s.key = if shot { usize::MAX } else { 0 };
+            }
+        } else if now.len() != sounds.len() || !now.iter().zip(sounds.iter()).all(|(a, b)| a.same(b)) {
             return Err(words!(w!("frame "), f, m!(": only gain=, pan= and at= of a sound() may follow the time; start= says when it is heard, and every frame has the same sounds")));
         } else {
-            for (s, x) in mix.sounds.iter_mut().zip(now.iter()) {
+            for (s, x) in sounds.iter_mut().zip(now.iter()) {
                 s.keys.put(*x.keys.at(0));
             }
         }
         f = f.up();
-    }
-    if mix.sounds.iter().all(|s| s.file.is_empty()) {
-        return Err(m!("nothing to hear: the script has no sound(\"f.wav\")").fail());
     }
     Ok(())
 }
@@ -1057,6 +1264,32 @@ fn by_all(src: &str, o: &Opts, k: usize, end: usize, many: usize, n: usize, fps:
     among_all(many, &Share::Frames(src, o, [k, end, many, n, fps], film, &held));
 }
 
+/// Renders frames `k` up to `n` of a film with shots. Pictures that are there take one thread each, so many at a time; what is
+/// drawn has all threads.
+#[unconfined]
+#[inline(never)]
+fn by_shots(it: &mut Interp, src: &str, o: &Opts, mut k: usize, n: usize, fps: usize, film: &Mutex<Film>) {
+    let mut easy = Vec::new();
+    for k in 0..n {
+        calm();
+        easy.put(it.scene.shots.iter().all(|s| !s.has(k) || s.file.is_empty() || is_picture(&s.file)));
+    }
+    while k < n {
+        let mut e = k;
+        while e < n && easy.at(e) == easy.at(k) {
+            calm();
+            e = e.up();
+        }
+        if *easy.at(k) {
+            by_all(src, o, k, e, cores().min(16).min(e.minus(k)), n, fps, film, it.held);
+        } else {
+            some_frames(it, src, o, k, e, 1, n, fps, film);
+        }
+        k = e;
+    }
+    free!(easy);
+}
+
 /// Renders all `n` frames. Most of the work on a frame is shared by the threads, but not running the
 /// script and building the scene. Where that takes long, each of several threads makes every so many
 /// frames. `cold` is how many seconds the first run of the script
@@ -1072,7 +1305,10 @@ fn render_frames(it: &mut Interp, src: &str, o: &Opts, n: usize, fps: usize, col
     // beside it get a quarter of what is free, and 300 MB at most.
     let free = (memory("/proc/meminfo", "MemAvailable:") / 4).min(300_000);
     let many = all.min((cores() / 8).plus(2)).min((free / memory("/proc/self/status", "VmHWM:").max(1)).plus(1));
-    if many > 1 && left * (held.alone * 0.5 - held.shared * 0.05) > cold {
+    if !it.scene.shots.is_empty() {
+        by_shots(it, src, o, k, n, fps, &film);
+        k = n;
+    } else if many > 1 && left * (held.alone * 0.5 - held.shared * 0.05) > cold {
         held.threads = all.plus(many).minus(1) / many;
         by_all(src, o, k, end, many, n, fps, &film, held);
         k = end;
@@ -1465,6 +1701,13 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     if o.frames == 0 && !sc.clips.is_empty() {
         n = sc.clips.iter().map(|c| c.frames(rl(fps.f64())).to_usize()).sum();
     }
+    if !sc.shots.is_empty() {
+        // Now that the frames a second are known, how long they are.
+        eval_loaded(it, src, o, rl(0.0), 2, fps)?;
+        let end = it.scene.shots.last().map_or(1, |s| s.at.plus(s.n));
+        n = if o.frames > 0 { o.frames.min(end) } else { end };
+    }
+    let sc = &it.scene;
     allowed(o, n, fps, past)?;
     // Which parts to export.
     // The parts bound to a skeleton go out together, body, eyes and clothes, in place of the last part.
@@ -1559,35 +1802,7 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
         warns.put(cat!(m!("the film has sound(): --render f.wav writes that, on its own at once")));
     }
     if n > 1 && draws {
-        // The box round all the film shows, from a few of its frames.
-        let mut held = Held::new();
-        // The highest that all of it is above in one of them.
-        let mut top = rl(-1e300);
-        let mut j = 0;
-        let m = n.min(9).minus(1);
-        while j <= m {
-            // An error is told when its frame is rendered.
-            let _ = eval_loaded(&mut it, &src, o, rl((n.minus(1).times(j) / m.max(1)).f64()), n, fps);
-            let mut low = rl(1e300);
-            for (name, m) in &it.scene.parts {
-                calm();
-                if !m.faces.is_empty() && (o.scene || it.scene.shown(name)) {
-                    let (lo, hi) = m.bbox();
-                    low = fmin(low, lo.z);
-                    held.lo = held.lo.min(lo);
-                    held.hi = held.hi.max(hi);
-                }
-            }
-            top = fmax(top, low);
-            j = j.plus(1);
-        }
-        // Who stands on z = 0 and only at times goes a little lower, as with the tip of a sword, keeps
-        // the ground there.
-        let h = held.hi.z - held.lo.z;
-        if held.lo.z > h * -0.1 && top > h * -1e-3 {
-            held.lo.z = fmax(held.lo.z, fmin(top, rl(0.0)));
-        }
-        it.held = held;
+        it.held = around(&mut it, &src, o, n, fps);
     }
     let r = if !draws { Ok(String::new()) } else { render_frames(&mut it, &src, o, n, fps, spent, &mut written) };
     let total = (spent + rl(t1.elapsed().as_secs_f64())) * 1000.0;
@@ -1595,6 +1810,40 @@ fn eval_with(mut it: &mut Interp, chosen: &mut Vec<usize>, mut written: &mut Vec
     // Here, and not at each of the places where `tell` returns.
     free!(pj, log, warns);
     r
+}
+
+/// The box round all that a film shows, from a few of its frames.
+#[unconfined]
+#[inline(never)]
+fn around(it: &mut Interp, src: &str, o: &Opts, n: usize, fps: usize) -> Held {
+    let mut held = Held::new();
+    // The highest that all of it is above in one of them.
+    let mut top = rl(-1e300);
+    let mut j = 0;
+    let m = n.min(9).minus(1);
+    while j <= m {
+        // An error is told when its frame is rendered.
+        let _ = eval_loaded(it, src, o, rl((n.minus(1).times(j) / m.max(1)).f64()), n, fps);
+        let mut low = rl(1e300);
+        for (name, m) in &it.scene.parts {
+            calm();
+            if !m.faces.is_empty() && (o.scene || it.scene.shown(name)) {
+                let (lo, hi) = m.bbox();
+                low = fmin(low, lo.z);
+                held.lo = held.lo.min(lo);
+                held.hi = held.hi.max(hi);
+            }
+        }
+        top = fmax(top, low);
+        j = j.plus(1);
+    }
+    // Who stands on z = 0 and only at times goes a little lower, as with the tip of a sword, keeps
+    // the ground there.
+    let h = held.hi.z - held.lo.z;
+    if held.lo.z > h * -0.1 && top > h * -1e-3 {
+        held.lo.z = fmax(held.lo.z, fmin(top, rl(0.0)));
+    }
+    held
 }
 
 /// The report of a script that ran, on standard output, and its warnings: the parts as JSON `pj` or as `lines`.

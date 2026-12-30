@@ -30,8 +30,8 @@
  }
  
 @@ -1232,7 +1241,7 @@
-         }
-         it.held = held;
+     if n > 1 && draws {
+         it.held = around(&mut it, &src, o, n, fps);
      }
 -    let r = if !draws { Ok(String::new()) } else { render_frames(&mut it, &src, o, n, fps, spent, &mut written) };
 +    let r = if !draws { Ok(String::new()) } else { frames::run(&mut it, &src, o, n, fps, spent, &mut written) };

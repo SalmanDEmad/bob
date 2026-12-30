@@ -64,6 +64,14 @@
      if empty {
          // An empty first moment does not set the camera or the exposure for a part that enters later.
          (held.hi, held.view, held.gain) = (V3::splat(rl(-1e300)), V3::zero(), rl(0.0));
+@@ -846,6 +865,7 @@
+ fn for_shot(o: &Opts, sc: &Scene, s: &Shot) -> Result<Opts, Fail> {
+     let mut p = parse_opts(&Vec::new(), 0)?;
+     p.size = (sc.render.width, sc.render.height);
++    p.metal = o.metal;
+     (p.scene, p.strict, p.preview, p.spp, p.fast) = (o.scene, o.strict, o.preview, o.spp, o.fast || sc.render.fast);
+     // So that it keeps the parts that do not change.
+     p.renders.put(w!(".png").text());
 @@ -1095,7 +1114,7 @@
          let mut one: Vec<&Mesh> = Vec::new();
          one.put(&rest);

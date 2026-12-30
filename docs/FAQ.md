@@ -61,6 +61,10 @@ Yes. `render(frames=48, fps=24)` reruns the script for every frame with `t` (sec
 - `--render clip.wav` writes its sound: the script's `sound("f.wav", start=2, gain=-6)` layers, mixed.
   With `at=(x,y,z)` one is heard from where the camera is. On its own that draws nothing, so it takes a moment. `ffmpeg -i clip.y4m -i clip.wav clip.mp4` joins both
 
+A film of several shots is a script of its own, with a `shot("street.pipe", frames=(0,71))` for each, one after
+the other: another script, or pictures that are there already. [examples/film.pipe](../examples/film.pipe) has
+a title card, a crossfade and sound.
+
 `keys()` gives values between keyframes, `follow()` moves a part or a camera along a path, and
 `render(shutter=0.5)` adds motion blur. A GLB has the whole clip: the parts that move, turn or scale,
 those bound to a skeleton (see the next question) and the camera. A part whose shape changes in

@@ -1046,6 +1046,7 @@ pub struct Scene {
     pub tex: Vec<String>,
     pub clips: Vec<Clip>,
     pub sounds: Vec<Sound>,
+    pub shots: Vec<Shot>,
     /// Metres a second that a ready-made motion of this clip covers.
     pub speed: Real,
 }
@@ -1061,6 +1062,38 @@ pub struct Clip {
     pub n: usize,
     pub speed: Real,
     pub open: Real,
+}
+
+/// A piece of the film, from shot(): the pictures `first` and on of a script or of a row of picture files.
+#[derive(Drop)]
+pub struct Shot {
+    /// The script, or a name as `--render` takes it for pictures; none for black.
+    pub file: String,
+    /// The pictures of the script, if they have been made; and what `--set` would say to it.
+    pub pictures: String,
+    pub set: String,
+    pub first: usize,
+    /// How many frames it has, and at which one of the film it starts. The first `cross` are over the end of the shot before.
+    pub n: usize,
+    pub at: usize,
+    pub cross: usize,
+    /// How many frames it takes to come out of the dark, and to go there.
+    pub fade: [usize; 2],
+}
+
+impl Shot {
+    /// Whether it is one in frame `k` of the film.
+    pub fn has(&self, k: usize) -> bool {
+        k >= self.at && k < self.at.plus(self.n)
+    }
+
+    /// How bright it is in frame `k` of the film, and how much of it there is over the shot before.
+    #[inline(never)]
+    pub fn light(&self, k: usize) -> [Real; 2] {
+        let j = rl(k.minus(self.at).f64()) + 0.5;
+        let up = |j: Real, n: usize| fmin(j / fmax(rl(n.f64()), rl(0.5)), rl(1.0));
+        [up(j, self.fade[0]) * up(rl(self.n.f64()) - j, self.fade[1]), up(j, self.cross)]
+    }
 }
 
 impl Clip {
@@ -1090,6 +1123,7 @@ impl Scene {
             tex: Vec::new(),
             clips: Vec::new(),
             sounds: Vec::new(),
+            shots: Vec::new(),
             speed: rl(0.0),
             last: String::new(),
             lights: Vec::new(),
@@ -1283,6 +1317,8 @@ pub struct Interp {
     still: bool,
     /// Set while only the sounds count: then no more of the script runs than they need (see `heard`).
     pub hear: bool,
+    /// What the shots that run are made with, kept from frame to frame.
+    pub reels: Vec<Box<crate::cli::Reel>>,
     /// The number of the clip that runs.
     clip: usize,
     /// What jiggle() worked out, kept from frame to frame.
@@ -1291,7 +1327,7 @@ pub struct Interp {
     /// of it, kept from frame to frame.
     drops: Vec<String>,
     ways: Vec<fall::Four>,
-    world: Option<Box<Tumble>>,
+    pub world: Option<Box<Tumble>>,
     /// Set while a statement runs again at an earlier time: 1 to pass jiggle() by, 2 to stop there and
     /// leave what it was given in `asked`.
     again: usize,
@@ -1399,7 +1435,7 @@ fn unread(prog: &Vec<Stmt>, n: &str, mut e: &Expr) -> bool {
 /// Leaves of `prog` what its sounds need: the lines with sound() and the functions here, and what those read.
 #[inline(never)]
 fn heard(prog: Vec<Stmt>) -> Vec<Stmt> {
-    let mut names = st("sound camera render settings photo units clips");
+    let mut names = st("sound shot camera render settings photo units clips");
     let mut all = prog;
     let mut out: Vec<Stmt> = Vec::new();
     let mut n = 0;
@@ -2339,7 +2375,7 @@ pub fn once(warn: &mut Vec<String>, w: String) {
 impl Interp {
     #[inline(never)]
     pub fn new() -> Interp {
-        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, pick: 0, posing: false, still: false, hear: false, clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
+        Interp { scene: Scene::new(), vars: Vec::new(), funcs: Vec::new(), depth: 0, eval_depth: 0, line: 0, loose: None, err_at: None, strict: true, assets: Vec::new(), missing_assets: Vec::new(), time: [rl(0.0), rl(1.0), rl(30.0)], binds: Vec::new(), held: Held::new(), done: Vec::new(), moves: Vec::new(), defs: [1, 1], texts: Vec::new(), moving: false, swings: Vec::new(), drops: Vec::new(), ways: Vec::new(), world: None, pick: 0, posing: false, still: false, hear: false, reels: Vec::new(), clip: 0, again: 0, asked: None, push: V3::zero(), inst: false, keep: false, set: 0, kept: Vec::new(), kept_at: Vec::new(), owed: Vec::new(), named: String::new(), more: false, timed: false, moved: String::new(), read: String::new() }
     }
 
     /// Reset per-frame evaluation state while retaining loaded mesh assets.
@@ -2359,6 +2395,7 @@ impl Interp {
         self.pick = old.pick;
         self.posing = old.posing;
         self.hear = old.hear;
+        std::mem::swap(&mut self.reels, &mut old.reels);
         self.held = old.held;
         let_go(old);
     }
@@ -2646,7 +2683,7 @@ impl Interp {
     #[inline(never)]
     fn sound(&mut self, a: &Args) -> Result<Value, Fail> {
         let one = rl(-1.0);
-        let mut s = Sound { file: a.word(0, w!("file"), ""), name: a.word(99, w!("name"), ""), under: a.word(99, w!("under"), ""), starts: Vec::new(), num: [one, one, one, one, one, one, rl(100.0), rl(6.0)], keys: Vec::new(), at: None, near: rl(1.0), timed: self.timed };
+        let mut s = Sound { file: a.word(0, w!("file"), ""), name: a.word(99, w!("name"), ""), under: a.word(99, w!("under"), ""), starts: Vec::new(), num: [one, one, one, one, one, one, rl(100.0), rl(6.0)], keys: Vec::new(), key: 0, shot: [rl(0.0), rl(0.0), rl(1e9)], at: None, near: rl(1.0), timed: self.timed };
         match a.get(1, w!("start")) {
             None => s.starts.put(rl(0.0)),
             Some(v) => {
@@ -2672,6 +2709,30 @@ impl Interp {
         s.near = a.num(99, w!("near"), s.near);
         self.scene.sounds.put(s);
         Ok(Value::None)
+    }
+
+    /// shot("f.pipe" or "f.png", frames=, ...): the next piece of the film. Gives the time at which its picture 0 is or would
+    /// be, so that what is at its time t is at that + t.
+    #[inline(never)]
+    fn shot(&mut self, a: &Args) -> Result<Value, Fail> {
+        let fps = self.time[2];
+        let (first, last) = match a.get(1, w!("frames")) {
+            Some(Value::List(xs)) if xs.len() == 2 => (number(xs.at(0)), number(xs.at(1))),
+            Some(Value::Num(n)) => (rl(0.0), *n - 1.0),
+            _ => (rl(0.0), rl(-1.0)),
+        };
+        if !(first >= rl(0.0) && last >= first && last < rl(10000.0)) {
+            return Err(m!("shot: needs frames=(first, last) of the script or pictures, or how many from 0 on").fail());
+        }
+        let n = last.to_usize().up().minus(first.to_usize());
+        let count = |v: Option<&Value>| (fmax(v.map_or(rl(0.0), number), rl(0.0)) * fps).round().to_usize().min(n);
+        let fade = a.kw(w!("fade"));
+        let fade = match fade.map_or(&[][..], items) { [x, y] => [count(Some(x)), count(Some(y))], _ => [count(fade), count(fade)] };
+        let (before, end) = self.scene.shots.last().map_or((0, 0), |s| (s.n, s.at.plus(s.n)));
+        let cross = count(a.kw(w!("cross"))).min(before);
+        let at = end.minus(cross);
+        self.scene.shots.put(Shot { file: a.word(0, w!("file"), ""), pictures: a.word(99, w!("pictures"), ""), set: a.word(99, w!("set"), ""), first: first.to_usize(), n, at, cross, fade });
+        Ok(Value::Num((rl(at.f64()) - first.floor()) / fps))
     }
 
     /// Lets the parts fall that drop() named: where they are at the time t, or, in a still, once they lie.
@@ -3197,6 +3258,9 @@ impl Interp {
         }
         if w!("drop").is(name) {
             return self.drop(a);
+        }
+        if w!("shot").is(name) {
+            return self.shot(a);
         }
         if w!("sound").is(name) {
             return self.sound(a);

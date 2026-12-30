@@ -270,8 +270,8 @@ revolve outline, with a warning, instead of rejecting it.
 Anything can move: `render(frames=48, fps=24)` reruns the script for every frame with `t`
 (seconds) and `frame` set, so `| rot(0, 0, 90 * t)` spins a part. `--render clip.gif` writes a
 looping GIF, `clip.y4m` a video and `f.png` numbered frames. `sound("steps.wav", start=1.5)` is a layer
-of the film's sound, which `--render clip.wav` mixes (`ffmpeg -i clip.y4m -i clip.wav clip.mp4`;
-`bob spec anim`).
+of the film's sound, which `--render clip.wav` mixes (`ffmpeg -i clip.y4m -i clip.wav clip.mp4`), and
+`shot("street.pipe", frames=(0,71))` one of its shots (`bob spec anim`).
 
 ## Using Bob's files in other tools
 

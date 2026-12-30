@@ -17,8 +17,8 @@ pub(super) fn run(
     if !o.metal {
         return render_frames(it, src, o, n, fps, cold, written);
     }
-    // The moments of motion blur are added up on the CPU, one after the other.
-    if n == 1 || it.scene.render.shutter.0 > 0.0 {
+    // The moments of motion blur are added up on the CPU, one after the other. So are the shots of a film.
+    if n == 1 || it.scene.render.shutter.0 > 0.0 || !it.scene.shots.is_empty() {
         let mut stats = String::new();
         let mut sum = (Vec::new(), None);
         for k in 0..n {

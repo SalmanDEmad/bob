@@ -1,0 +1,6 @@
+# A line of text on black, as a shot of a film: shot("title.pipe", frames=48, set='text="MY FILM"')
+text = "TITLE"
+render(size=(960,540), spp=4, ground=false, bloom=0, exposure=0, tonemap="none")
+world(color=(0,0,0))
+camera((0,0,10), (0,0,0), fov=30, ortho=true)
+line = text3d(text, size=0.35, depth=0.01) | mat("t", color=(0,0,0), emissive=(0.75,0.75,0.75), emission_strength=1)

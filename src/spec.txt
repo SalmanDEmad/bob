@@ -78,6 +78,9 @@ sound("f.wav",start=0|[s,...],gain=0,fade=s|(in,out),end=,from=0,to=,peak=,pan=0
  loop=true goes on to end or the film's end, its ends blended over 1 s (loop=0.1: over that); under="voice": duck dB lower while sounds with name="voice" are heard; sound(gain=-3), no file: all of them
  at: where it is in the scene (may follow t), heard from the camera: at each ear at its own time, loudness and tone, no echo; as loud as the file up to near= away, half as loud at twice that; near=0: only the direction counts
 --out f.glb has a clip of the frames: parts that move, turn or scale, bound parts (more: rig) and the camera. A part whose shape changes stays a still. STL, OBJ, 3MF have frame 0
+shot("f.pipe"|"dir/f.png",frames=(first,last)|n,cross=0,fade=s|(in,out),set="a=1;b=2",pictures=): the next piece of the film, which is as long as its shots: these frames of another script (its own t, camera and sound()s; set as --set; one without frames= is a still, drawn once), or pictures named as --render f.png does (or one f.png all the time); shot("",10) is black
+ cross: seconds over the end of the shot before; fade: from and to black. It gives when its frame 0 is or would be: a = shot(...); sound("hit.wav", start=a+38/fps)
+ pictures="dir/f.png": frames of the script that are there already are not drawn again. Render each shot to its own pictures, then cut those: a change to one leaves the others
 each frame is a full render: try --fast, or --preview --frames 4, first
 Example:
  render(frames=72, fps=24, shutter=0.5)
